@@ -29,7 +29,8 @@ entering log context. Only health/info is exposed. Authentication accompanies
 protected business endpoints later, before deployment.
 
 CI verifies tests and smoke-tests the stack, without publication or deployment.
-Dependabot proposes library, image and workflow updates. Image tags are versioned
+Dependency updates are reviewed manually. Dependabot was removed by project
+decision on 9 November 2026. Image tags are versioned
 but mutable; deployment work must record immutable image digests.
 
 ## Deferred choices and consequences

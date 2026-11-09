@@ -25,6 +25,11 @@ class ApplicationIT {
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE success = true AND version = '1'",
                 Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE success = true AND version = '2'",
+                Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM catalog.event_occurrence", Integer.class))
+                .isZero(); // Default profile must not load synthetic demo data.
         assertThat(jdbc.queryForList(
                 "SELECT schema_name FROM information_schema.schemata WHERE schema_name IN "
                         + "('catalog', 'booking', 'payment', 'notification')", String.class))
