@@ -1,0 +1,31 @@
+# Local credentials/configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+
+# Java and local tooling outputs
+.cache/
+target/
+build/
+.gradle/
+.idea/
+*.iml
+*.class
+*.log
+.DS_Store
+Thumbs.db
+
+# Terraform state, plans and working cache (commit provider lockfiles)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+
+# Local runtime data and backups; publish reviewed synthetic evidence deliberately
+/runs/
+/local-data/
+/backups/

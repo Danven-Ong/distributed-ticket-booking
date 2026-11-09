@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+mvnw text eol=lf
+*.cmd text eol=crlf
+*.yml text eol=lf
+Dockerfile text eol=lf
