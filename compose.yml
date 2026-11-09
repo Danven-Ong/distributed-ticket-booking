@@ -20,6 +20,7 @@ services:
     profiles: [app]
     build: .
     environment:
+      SPRING_PROFILES_ACTIVE: demo
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ticket_booking}
       DB_USER: ${POSTGRES_USER:-ticket_booking}
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

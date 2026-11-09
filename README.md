@@ -5,9 +5,11 @@ concurrency-safe reservations, idempotent checkout, payment recovery and Kafka.
 
 ## Current capabilities
 
-Development foundation: application startup, Flyway module schemas, DB-aware
-readiness, request IDs, Docker packaging and CI configuration. Domain tables,
-event APIs, reservations, checkout, authorization and Kafka processing are planned.
+Read-only event catalog over PostgreSQL, plus application startup, Flyway
+migrations, DB-aware readiness, request IDs, Docker packaging and CI configuration.
+Reservations, checkout, authorization and Kafka processing are not implemented.
+Catalog tables describe event occurrences and their seats; they do not track live
+seat ownership or availability yet. Booking/payment/audit records are not implemented.
 
 ## Prerequisites
 
@@ -32,6 +34,31 @@ Invoke-RestMethod http://localhost:8080/actuator/health/readiness
 Expected response: `status: UP`. Readiness includes PostgreSQL; liveness is
 `/actuator/health/liveness`. Only health/info management endpoints are exposed.
 Compose loads `.env` and supplies runtime credentials; secrets are not in images.
+Compose enables the `demo` profile: one synthetic concert and six assigned seats.
+
+## Catalog API
+
+```powershell
+Invoke-RestMethod http://localhost:8080/api/v1/events
+$eventId = '00000000-0000-0000-0000-000000000001'
+Invoke-RestMethod "http://localhost:8080/api/v1/events/$eventId"
+Invoke-RestMethod "http://localhost:8080/api/v1/events/$eventId/seats"
+```
+
+Each event entry represents one performance. Event listing supports `limit`
+(1-100, default 20) and `offset` (0-10000, default 0), ordered by start time and ID.
+Seats are ordered by label and ID. A seat contains `id`, `label` and `priceMinor`;
+10000 means S$100.00. Currency is SGD on the event. Timestamps represent instants
+and are returned in UTC. These reads take no explicit row locks.
+
+Unknown event IDs return 404. Malformed IDs and invalid pagination return 400,
+using Problem Details JSON. An existing event with no seats returns `[]`.
+The seat response describes the layout and price, **not reservation availability**.
+
+Demo data uses a repeatable migration under `db/demo`, enabled only with profile
+`demo`. Default startup creates tables without synthetic data. The seed inserts
+missing rows without updating or deleting existing ones. Catalog writes/admin
+APIs and searching are not implemented.
 
 ## Run Java locally
 
@@ -40,6 +67,7 @@ docker compose up --detach --wait postgres
 $env:DB_URL = 'jdbc:postgresql://localhost:5432/ticket_booking'
 $env:DB_USER = 'ticket_booking'
 $env:DB_PASSWORD = 'your-password-from-.env'
+$env:SPRING_PROFILES_ACTIVE = 'demo' # Optional synthetic catalog data
 .\mvnw.cmd spring-boot:run
 ```
 
@@ -64,8 +92,8 @@ internet; cached unit tests support `mvnw.cmd -o test`.
 
 GitHub Actions is configured to verify tests, validate Compose, build the image
 and smoke-test the stack. No GitHub workflow has run yet.
-Local verification passed on 9 November 2026: two unit tests, one PostgreSQL
-integration test, executable packaging, Compose validation, image build and healthy
+Local verification passed on 9 November 2026: two unit tests, six PostgreSQL
+integration tests, executable packaging, Compose validation, image build and healthy
 app/database startup. HTTP readiness returned 200/UP; runtime UID was 10001.
 Docker Desktop was already installed; starting its engine enabled these checks.
 
@@ -83,6 +111,7 @@ src/main/java/com/danven/ticketbooking/
 src/main/resources/
   application.yml         Runtime and health configuration
   db/migration/           Versioned Flyway SQL
+  db/demo/                Opt-in synthetic catalog seed
 src/test/java/            Unit tests and database integration tests
 docs/architecture/        Decisions and ownership
 docs/development/         Increment scope and acceptance checks
@@ -90,10 +119,11 @@ compose.yml               Local database and optional app
 Dockerfile                Build and non-root runtime image
 ```
 
-Modules contain ownership descriptions; business features will follow.
+Catalog has read endpoints and JDBC queries. Other modules contain ownership descriptions.
 Create new migrations for schema changes; do not modify applied migrations.
 See [foundation decision](docs/architecture/decisions/0001-foundation.md) and
 [scope](docs/development/foundation-scope.md).
+The next increment is described in [catalog scope](docs/development/catalog-scope.md).
 
 ## Local operations
 
