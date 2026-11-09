@@ -100,7 +100,7 @@ Docker Desktop was already installed; starting its engine enabled these checks.
 ## Layout
 
 ```text
-.github/                  CI and Dependabot
+.github/                  CI workflows
 .mvn/                     Maven wrapper configuration
 src/main/java/com/danven/ticketbooking/
   catalog/                Event metadata and seat layouts
