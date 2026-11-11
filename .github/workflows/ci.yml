@@ -26,11 +26,40 @@ jobs:
           POSTGRES_PASSWORD: ci-config-validation-only
         run: docker compose config --quiet
       - name: Build and smoke test container stack
+        id: container_smoke
         env:
           POSTGRES_PASSWORD: ci-smoke-test-only
         run: |
           docker compose --profile app up --build --detach --wait --wait-timeout 180
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
+      - name: Diagnose DNS after container build or startup failure
+        if: failure() && steps.container_smoke.outcome == 'failure'
+        timeout-minutes: 3
+        run: |
+          # Diagnostic probes cannot turn the failed build/smoke step green.
+          echo '::group::Runner DNS'
+          cat /etc/resolv.conf
+          for host in archive.ubuntu.com security.ubuntu.com; do
+            timeout 10 getent ahostsv4 "$host" || true
+          done
+          echo '::endgroup::'
+          echo '::group::Runtime base container DNS'
+          timeout 45 docker run --rm --pull=never eclipse-temurin:25-jre-noble sh -c '
+            cat /etc/resolv.conf
+            getent ahostsv4 archive.ubuntu.com
+            getent ahostsv4 security.ubuntu.com
+            su -s /bin/sh _apt -c "getent ahostsv4 archive.ubuntu.com"
+          ' || true
+          echo '::endgroup::'
+          echo '::group::Fresh Docker build DNS'
+          timeout 60 docker build --no-cache --progress=plain - <<'DOCKERFILE' || true
+          FROM eclipse-temurin:25-jre-noble
+          RUN cat /etc/resolv.conf; \
+              getent ahostsv4 archive.ubuntu.com; \
+              getent ahostsv4 security.ubuntu.com; \
+              su -s /bin/sh _apt -c "getent ahostsv4 archive.ubuntu.com"
+          DOCKERFILE
+          echo '::endgroup::'
       - name: Capture container logs
         if: failure()
         run: docker compose --profile app logs --no-color
