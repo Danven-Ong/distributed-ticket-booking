@@ -7,7 +7,8 @@ concurrency-safe reservations, idempotent checkout, payment recovery and Kafka.
 
 Read-only event catalog over PostgreSQL, plus application startup, Flyway
 migrations, DB-aware readiness, request IDs, Docker packaging and CI configuration.
-Reservations, checkout, authorization and Kafka processing are not implemented.
+Username/password authentication uses PostgreSQL-backed accounts and shared sessions.
+Reservations, checkout, booking ownership checks and Kafka processing are not implemented.
 Catalog tables describe event occurrences and their seats; they do not track live
 seat ownership or availability yet. Booking/payment/audit records are not implemented.
 
@@ -35,6 +36,32 @@ Expected response: `status: UP`. Readiness includes PostgreSQL; liveness is
 `/actuator/health/liveness`. Only health/info management endpoints are exposed.
 Compose loads `.env` and supplies runtime credentials; secrets are not in images.
 Compose enables the `demo` profile: one synthetic concert and six assigned seats.
+It also creates synthetic users `alice` and `bob`, both with password `demo-password`.
+This profile permits loopback HTTP cookies; use HTTPS and secure cookies outside local demos.
+
+## Authentication API
+
+Use one web session so requests share cookies. Login accepts form fields and returns JSON:
+
+```powershell
+$base = 'http://localhost:8080/api/v1/auth'
+$csrf = Invoke-RestMethod "$base/csrf" -SessionVariable browser
+$headers = @{ $csrf.headerName = $csrf.token }
+Invoke-RestMethod "$base/login" -Method Post -WebSession $browser -Headers $headers `
+    -ContentType 'application/x-www-form-urlencoded' `
+    -Body @{ username = 'alice'; password = 'demo-password' }
+Invoke-RestMethod "$base/me" -WebSession $browser
+# Login changes the session ID and clears the previous CSRF token.
+$csrf = Invoke-RestMethod "$base/csrf" -WebSession $browser
+$headers = @{ $csrf.headerName = $csrf.token }
+Invoke-RestMethod "$base/logout" -Method Post -WebSession $browser -Headers $headers
+```
+
+`me` returns only `{id, username}`. Invalid credentials return a generic 401;
+missing/invalid CSRF on login/logout returns 403. Logout returns 204 and invalidates
+the current session. Sessions expire after 30 idle minutes; catalog reads stay public.
+Default startup has no demo users. Registration and password reset are not implemented.
+See [authentication contract and limitations](docs/development/authentication-scope.md).
 
 ## Catalog API
 
@@ -91,11 +118,17 @@ if Docker is unavailable rather than silently skip. First-time resolution needs
 internet; cached unit tests support `mvnw.cmd -o test`.
 
 GitHub Actions is configured to verify tests, validate Compose, build the image
-and smoke-test the stack. No GitHub workflow has run yet.
+and smoke-test the stack. Foundation/catalog CI passed on PR #4; authentication
+verification is local until this increment is committed and submitted.
 Local verification passed on 9 November 2026: two unit tests, six PostgreSQL
 integration tests, executable packaging, Compose validation, image build and healthy
 app/database startup. HTTP readiness returned 200/UP; runtime UID was 10001.
 Docker Desktop was already installed; starting its engine enabled these checks.
+
+Authentication verification on 10 November 2026 passed 2 unit and 12 PostgreSQL
+integration tests, including two app instances sharing/revoking a session. Compose
+validation, final image build/start and HTTP login/logout smoke checks also passed.
+See [verification evidence and local tooling details](docs/development/authentication-verification.md).
 
 ## Layout
 
@@ -104,6 +137,7 @@ Docker Desktop was already installed; starting its engine enabled these checks.
 .mvn/                     Maven wrapper configuration
 src/main/java/com/danven/ticketbooking/
   catalog/                Event metadata and seat layouts
+  auth/                   Account lookup, session identity and security rules
   booking/                Reservations, inventory and bookings
   payment/                Payment adapter and reconciliation
   notification/           Confirmation processing
@@ -123,7 +157,8 @@ Catalog has read endpoints and JDBC queries. Other modules contain ownership des
 Create new migrations for schema changes; do not modify applied migrations.
 See [foundation decision](docs/architecture/decisions/0001-foundation.md) and
 [scope](docs/development/foundation-scope.md).
-The next increment is described in [catalog scope](docs/development/catalog-scope.md).
+See [catalog scope](docs/development/catalog-scope.md) and
+[authentication scope](docs/development/authentication-scope.md).
 
 ## Local operations
 
@@ -137,7 +172,7 @@ docker compose --profile app down
 use it only for an intentional reset. Changing `.env` credentials does not update
 credentials inside an already initialized database.
 
-Ports bind to loopback. This is local infrastructure, without customer identity,
+Ports bind to loopback. This is local infrastructure, without production account management,
 TLS, backups or high availability. No cloud provisioning, image publishing or
 deployment is configured. The application handles graceful shutdown and bounds
 its database connection pool.

@@ -22,6 +22,10 @@ class ApplicationIT {
 
     @Test
     void appliesMigrationsAndReportsDatabaseReadiness() throws Exception {
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM auth.account", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM flyway_schema_history WHERE success = true AND version = '3'",
+                Integer.class)).isEqualTo(1);
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE success = true AND version = '1'",
                 Integer.class)).isEqualTo(1);
@@ -41,6 +45,12 @@ class ApplicationIT {
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.body()).contains("\"status\":\"UP\"");
             assertThat(response.headers().firstValue("X-Request-ID")).isPresent();
+            var csrf = client.send(HttpRequest.newBuilder(
+                            URI.create("http://localhost:" + port + "/api/v1/auth/csrf"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(csrf.statusCode()).isEqualTo(200);
+            assertThat(csrf.headers().allValues("Set-Cookie").toString())
+                    .contains("Secure", "HttpOnly", "SameSite=Lax");
         }
     }
 }
