@@ -1,3 +1,8 @@
 spring:
   flyway:
     locations: classpath:db/migration,classpath:db/demo
+server:
+  servlet:
+    session:
+      cookie:
+        secure: false # Loopback HTTP demo only; deploy with HTTPS and secure cookies.
