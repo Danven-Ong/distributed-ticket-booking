@@ -8,7 +8,8 @@ COPY src/ src/
 RUN ./mvnw -B -ntp -DskipTests package
 
 FROM eclipse-temurin:25-jre-noble
-RUN apt-get update && apt-get install -y --no-install-recommends curl \
+# Fail at the network/index error instead of continuing with missing package lists.
+RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --no-create-home app
