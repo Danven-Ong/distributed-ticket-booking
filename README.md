@@ -8,9 +8,10 @@ concurrency-safe reservations, idempotent checkout, payment recovery and Kafka.
 Read-only event catalog over PostgreSQL, plus application startup, Flyway
 migrations, DB-aware readiness, request IDs, Docker packaging and CI configuration.
 Username/password authentication uses PostgreSQL-backed accounts and shared sessions.
-Reservations, checkout, booking ownership checks and Kafka processing are not implemented.
-Catalog tables describe event occurrences and their seats; they do not track live
-seat ownership or availability yet. Booking/payment/audit records are not implemented.
+Authenticated holds support atomic allocation of 1–6 assigned seats, database-time
+expiry, owner-scoped retrieval/release and durable successful-request idempotency.
+Catalog tables describe definitions; booking tables own live seat pointers and hold
+membership. Checkout, confirmed bookings, payment recovery and Kafka remain future work.
 
 ## Prerequisites
 
@@ -87,6 +88,39 @@ Demo data uses a repeatable migration under `db/demo`, enabled only with profile
 missing rows without updating or deleting existing ones. Catalog writes/admin
 APIs and searching are not implemented.
 
+## Reservation API
+
+After logging in (before logout), use the same `$browser` and fresh `$headers`:
+
+```powershell
+$api = 'http://localhost:8080/api/v1'
+$eventId = '00000000-0000-0000-0000-000000000001'
+$seats = Invoke-RestMethod "$api/events/$eventId/seats"
+$holdHeaders = $headers.Clone()
+$holdHeaders['Idempotency-Key'] = [guid]::NewGuid().ToString()
+$body = @{ occurrenceId = $eventId; seatIds = @($seats[0].id, $seats[1].id) } | ConvertTo-Json
+$hold = Invoke-RestMethod "$api/holds" -Method Post -WebSession $browser `
+    -Headers $holdHeaders -ContentType 'application/json' -Body $body
+Invoke-RestMethod "$api/holds/$($hold.id)" -WebSession $browser
+# A lost response can be retried using the same key and body: it returns this hold.
+Invoke-RestMethod "$api/holds" -Method Post -WebSession $browser `
+    -Headers $holdHeaders -ContentType 'application/json' -Body $body
+Invoke-RestMethod "$api/holds/$($hold.id)" -Method Delete -WebSession $browser -Headers $headers
+```
+
+Holds contain 1–6 distinct seats from one performance and last at most five minutes,
+bounded by event start. PostgreSQL atomically allocates all seats or none. Expired
+holds are immediately reclaimable without a cleanup worker. Another user's hold
+returns 404. Release is repeatable and cannot clear replacement ownership.
+
+Successful idempotency keys are scoped to the authenticated account and retained
+with their holds. Reordered input replays; different seats/occurrence return 409.
+An expired/released replay returns the original terminal hold, never a fresh one.
+Occupied seats return 409; recognized transient database contention returns 503
+with Retry-After. Retry uncertain responses with the same key and bounded backoff.
+See the [full reservation contract](docs/development/reservations-scope.md) and
+[allocation decision](docs/architecture/decisions/0004-reservation-allocation.md).
+
 ## Run Java locally
 
 ```powershell
@@ -108,6 +142,7 @@ containerized app, since both use port 8080. On Linux/macOS use `./mvnw` and
 ```powershell
 .\mvnw.cmd test                 # Unit tests; no Docker
 .\mvnw.cmd verify               # Also PostgreSQL integration tests; Docker required
+.\mvnw.cmd verify -Dreservation.benchmark=true # Also the opt-in two-instance baseline
 .\mvnw.cmd package -DskipTests   # Executable JAR build only
 docker compose config --quiet
 ```
@@ -118,8 +153,8 @@ if Docker is unavailable rather than silently skip. First-time resolution needs
 internet; cached unit tests support `mvnw.cmd -o test`.
 
 GitHub Actions is configured to verify tests, validate Compose, build the image
-and smoke-test the stack. Foundation/catalog CI passed on PR #4; authentication
-verification is local until this increment is committed and submitted.
+and smoke-test the stack. Foundation/catalog CI passed on PR #4 and authentication
+CI passed on PR #5. Reservation CI remains pending submission.
 Local verification passed on 9 November 2026: two unit tests, six PostgreSQL
 integration tests, executable packaging, Compose validation, image build and healthy
 app/database startup. HTTP readiness returned 200/UP; runtime UID was 10001.
@@ -129,6 +164,9 @@ Authentication verification on 10 November 2026 passed 2 unit and 12 PostgreSQL
 integration tests, including two app instances sharing/revoking a session. Compose
 validation, final image build/start and HTTP login/logout smoke checks also passed.
 See [verification evidence and local tooling details](docs/development/authentication-verification.md).
+
+Reservation checks and reproducible contention measurements are recorded in
+[reservation verification](docs/development/reservations-verification.md).
 
 ## Layout
 
@@ -153,7 +191,8 @@ compose.yml               Local database and optional app
 Dockerfile                Build and non-root runtime image
 ```
 
-Catalog has read endpoints and JDBC queries. Other modules contain ownership descriptions.
+Catalog and authentication provide reads/session identity. Booking implements holds
+and inventory transactions; payment and notification remain package placeholders.
 Create new migrations for schema changes; do not modify applied migrations.
 See [foundation decision](docs/architecture/decisions/0001-foundation.md) and
 [scope](docs/development/foundation-scope.md).

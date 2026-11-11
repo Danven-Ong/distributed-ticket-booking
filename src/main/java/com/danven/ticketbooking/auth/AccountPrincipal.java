@@ -6,7 +6,7 @@ import java.io.Serial;
 import java.util.UUID;
 
 /** Session principal with a stable ownership ID; credentials are erased after authentication. */
-final class AccountPrincipal extends User {
+final class AccountPrincipal extends User implements AuthenticatedAccount {
     @Serial private static final long serialVersionUID = 1L;
     private final UUID id;
 
@@ -15,5 +15,5 @@ final class AccountPrincipal extends User {
         this.id = id;
     }
 
-    UUID id() { return id; }
+    public UUID id() { return id; }
 }
