@@ -19,49 +19,41 @@ as the _apt account, and fetched all Ubuntu indexes successfully without build
 cache. This distinguishes a working local environment from failed hosted builds;
 it does not diagnose DNS configuration on those already-terminated CI runners.
 
-The diagnostic change makes apt-get update use --error-on=any so an index
-failure stops at the actual cause. After a failed container build/start, CI will
-capture resolver configuration and bounded lookups on the runner, in the runtime
-base container and in a fresh uncached Docker build. The runtime probe also checks
-the _apt account. Probe failures remain visible in logs but cannot override the
-original failed step. This is diagnostic hardening, not a verified DNS repair.
+## Hosted evidence and targeted resolver change
 
-No DNS servers, runner OS, network isolation, mirrors or application behavior are
-changed. No automatic workflow rerun is added. Host/container/build lookup results
-from a subsequent CI run should guide any targeted networking fix. Persistent
-host failure, container-only failure and _apt-only failure need different remedies.
+Diagnostic run 43050668030 at 7c06c97 passed tests and Compose, then failed the
+package-index fetch. Host lookups for both Ubuntu names also produced no answers
+within their time bounds. The fresh Docker build used upstream 168.63.129.16 and
+failed those lookups as well. The ordinary-container probe could not start because
+BuildKit's cached base image was not tagged in Docker's runtime image store.
+The failure is not confined to Docker; the reason the hosted resolver failed is
+not established. APT --error-on=any correctly stops at the index-fetch error.
 
-Reference: [Ubuntu apt-get options](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html)
-documents --error-on=any; [Docker DNS behavior](https://docs.docker.com/engine/network/#dns-services)
-explains host-derived and container DNS.
+The replacement workflow sets the disposable CI VM's default network interface
+to explicit DNS upstreams 1.1.1.1 and 8.8.8.8 using resolvectl, routes DNS through
+that interface and flushes the resolver cache. Docker builds inherit the host's
+upstream configuration. Both Ubuntu names must resolve before image building.
+The step is bounded to one minute and replaces the larger diagnostic step.
+It changes no developer-machine resolver, Compose networking or application code.
 
-## Local verification of the diagnostic patch
+## Verification
 
-- Workflow YAML parsed with the existing cached SnakeYAML library; the diagnostic
-  step's failure-only condition was checked, and extracted shell passed bash -n.
-- The exact embedded uncached Docker build probe ran successfully and printed
-  resolver/lookups, including _apt lookup output.
-- A disposable base container with deliberately invalid DNS reproduced failed
-  index downloads. With --error-on=any and acquisition retries disabled for this
-  negative test, apt-get update returned the expected error code 100.
-- The modified real Dockerfile rebuilt successfully, executing its changed APT
-  layer. Compose validation/start passed; app and PostgreSQL are healthy; UID 10001.
-- Authenticated reservation HTTP smoke passed: create/replay, cross-user denial,
-  occupied-seat conflict, invalid CSRF, release, retry after release and logout.
-- At the user's subsequent request, the full local CI-equivalent sequence ran
-  again at 23:38 Singapore time: Maven verify with the opt-in benchmark passed
-  2 unit + 26 PostgreSQL integration tests with zero failures/errors/skips, then
-  Compose validation/build/start, readiness and authenticated reservation HTTP
-  smoke passed. Existing volumes were preserved. git diff --check passed.
+A disposable local base container started with deliberately invalid DNS failed a
+bounded Ubuntu lookup. Replacing only that container's resolver with the proposed
+upstreams restored both Ubuntu lookups, _apt-user lookup and a fresh full package
+index download. Evidence: ignored .cache/ci-dns-recovery.log. Workflow YAML parsing,
+DNS-step ordering and extracted shell syntax checks passed. This demonstrates
+local DNS recovery; it does not run systemd-resolved on the GitHub VM or prove
+public resolver reachability from that environment. Hosted confirmation is pending.
 
-Evidence is retained in ignored .cache/ci-network-local.log,
-.cache/ci-network-negative.log, .cache/ci-dns-probe-build.log and
-.cache/ci-network-build.log. These observations are local, not a green hosted CI
-result. The original PR #6 run at 96493f7 failed; a subsequent run is needed to
-observe hosted DNS behavior with these diagnostics present.
+Before the resolver-only workflow change, the full local CI-equivalent sequence
+passed 2 unit + 26 PostgreSQL integration tests (benchmark enabled, no skips),
+image build, healthy startup and authenticated reservation smoke. Runtime UID was
+10001. Those application checks were not repeated for the resolver-only workflow
+edit. Logs: .cache/ci-local-full.log and .cache/ci-local-compose.log.
 
-The full repeat's logs are .cache/ci-local-full.log and .cache/ci-local-compose.log.
-It uses the local JDK/cache/Docker engine rather than emulating a GitHub-hosted
-Ubuntu VM. It does not execute GitHub-only artifact upload or destructive CI
-volume cleanup against the developer database. The real updated APT layer had
-already built uncached earlier in this investigation; the repeat reused it.
+References: [resolvectl](https://www.freedesktop.org/software/systemd/man/latest/resolvectl.html),
+[Docker DNS](https://docs.docker.com/engine/network/#dns-services),
+[APT error handling](https://manpages.ubuntu.com/manpages/noble/man8/apt-get.8.html),
+[Cloudflare addresses](https://developers.cloudflare.com/1.1.1.1/ip-addresses/) and
+[Google DNS addresses](https://developers.google.com/speed/public-dns/docs/using).
