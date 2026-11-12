@@ -1,5 +1,17 @@
 # Reservation verification
 
+## Final PR and CI outcome
+
+PR [#6](https://github.com/Danven-Ong/distributed-ticket-booking/pull/6) is merged
+as bdfceb7. Feature head a2d569b passed
+[CI run 43052219590](https://github.com/Danven-Ong/distributed-ticket-booking/actions/runs/43052219590):
+Java/PostgreSQL tests, Compose validation, DNS preflight, container build/start/smoke,
+artifacts and cleanup. Normal CI excludes the opt-in baseline. The observations
+below describe the original local verification; their uncommitted status is
+historical. This outcome adds no new test execution or merge-commit test claim.
+
+## Original local verification
+
 11 November 2026, Asia/Singapore. Local uncommitted reservation increment on
 feat/reservations, based on main 3c0d8b3. Java 25.0.5, Spring Boot 4.1.2,
 Maven 3.10.0, PostgreSQL 18.6-alpine; Windows host and Docker Desktop Linux engine

@@ -1,0 +1,321 @@
+package com.danven.ticketbooking.booking;
+
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+
+import java.time.*;
+import java.util.*;
+
+/** Booking-only SQL. Financial state here is an observation received through the payment API. */
+@Repository
+class CheckoutRepository {
+    private final JdbcClient jdbc;
+
+    CheckoutRepository(JdbcClient jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    void lockAccount(UUID owner) {
+        jdbc.sql("SELECT id FROM auth.account WHERE id=:id FOR UPDATE").param("id", owner).query(UUID.class).single();
+    }
+
+    Optional<Key> key(UUID owner, String op, String key) {
+        return jdbc.sql(
+                        "SELECT binding,checkout_id,payment_request_id FROM booking.checkout_request WHERE owner_id=:owner AND operation=:op AND request_key=:key")
+                .param("owner", owner)
+                .param("op", op)
+                .param("key", key)
+                .query((r, n) -> new Key(r.getString(1), r.getObject(2, UUID.class), r.getObject(3, UUID.class)))
+                .optional();
+    }
+
+    void saveKey(UUID owner, String op, String key, String binding, UUID checkout, UUID request) {
+        jdbc.sql(
+                        "INSERT INTO booking.checkout_request(owner_id,operation,request_key,binding,checkout_id,payment_request_id) VALUES (:owner,:op,:key,:binding,:checkout,:request)")
+                .param("owner", owner)
+                .param("op", op)
+                .param("key", key)
+                .param("binding", binding)
+                .param("checkout", checkout)
+                .param("request", request)
+                .update();
+    }
+
+    Optional<UUID> forHold(UUID hold) {
+        return jdbc.sql("SELECT id FROM booking.checkout WHERE hold_id=:hold")
+                .param("hold", hold)
+                .query(UUID.class)
+                .optional();
+    }
+
+    Optional<Row> row(UUID id, UUID owner, boolean lock) {
+        return jdbc.sql(
+                        "SELECT * FROM booking.checkout WHERE id=:id"
+                                + (owner == null ? "" : " AND owner_id=:owner")
+                                + (lock ? " FOR UPDATE" : ""))
+                .param("id", id)
+                .param("owner", owner)
+                .query(
+                        (r, n) ->
+                                new Row(
+                                        id,
+                                        r.getObject("owner_id", UUID.class),
+                                        r.getObject("hold_id", UUID.class),
+                                        r.getLong("amount_minor"),
+                                        r.getString("currency"),
+                                        r.getObject("deadline", OffsetDateTime.class).toInstant(),
+                                        r.getObject("current_request_id", UUID.class),
+                                        r.getString("resolution")))
+                .optional();
+    }
+
+    List<CheckoutResponse.Price> prices(UUID hold) {
+        return jdbc.sql(
+                        "SELECT s.id,s.price_minor FROM booking.hold_seat h JOIN catalog.seat s ON s.occurrence_id=h.occurrence_id AND s.id=h.seat_id WHERE h.hold_id=:id ORDER BY s.id")
+                .param("id", hold)
+                .query((r, n) -> new CheckoutResponse.Price(r.getObject(1, UUID.class), r.getLong(2)))
+                .list();
+    }
+
+    void create(UUID id, UUID owner, HoldResponse hold, long amount, List<CheckoutResponse.Price> prices) {
+        jdbc.sql(
+                        "INSERT INTO booking.checkout(id,owner_id,hold_id,amount_minor,currency,deadline) VALUES (:id,:owner,:hold,:amount,'SGD',:deadline)")
+                .param("id", id)
+                .param("owner", owner)
+                .param("hold", hold.id())
+                .param("amount", amount)
+                .param("deadline", utc(hold.expiresAt()))
+                .update();
+        for (var p : prices) {
+            jdbc.sql("INSERT INTO booking.checkout_seat VALUES (:id,:seat,:price)")
+                    .param("id", id)
+                    .param("seat", p.seatId())
+                    .param("price", p.priceMinor())
+                    .update();
+        }
+    }
+
+    UUID newRequest(UUID checkout, UUID previous) {
+        UUID id = UUID.randomUUID();
+        jdbc.sql(
+                        "INSERT INTO booking.payment_request(id,checkout_id,previous_payment_id) VALUES (:id,:checkout,:previous)")
+                .param("id", id)
+                .param("checkout", checkout)
+                .param("previous", previous)
+                .update();
+        jdbc.sql("UPDATE booking.checkout SET current_request_id=:request WHERE id=:checkout")
+                .param("request", id)
+                .param("checkout", checkout)
+                .update();
+        return id;
+    }
+
+    Optional<UUID> successor(UUID previous) {
+        return jdbc.sql("SELECT id FROM booking.payment_request WHERE previous_payment_id=:id")
+                .param("id", previous)
+                .query(UUID.class)
+                .optional();
+    }
+
+    Optional<Request> request(UUID checkout, UUID id) {
+        return jdbc.sql(
+                        "SELECT * FROM booking.payment_request WHERE id=:id"
+                                + (checkout == null ? "" : " AND checkout_id=:checkout"))
+                .param("id", id)
+                .param("checkout", checkout)
+                .query(
+                        (r, n) ->
+                                new Request(
+                                        id,
+                                        r.getObject("checkout_id", UUID.class),
+                                        r.getObject("previous_payment_id", UUID.class),
+                                        r.getObject("payment_id", UUID.class),
+                                        r.getString("phase"),
+                                        r.getString("observed_status"),
+                                        r.getLong("observed_version"),
+                                        r.getObject("observed_at", OffsetDateTime.class) == null
+                                                ? null
+                                                : r.getObject("observed_at", OffsetDateTime.class).toInstant(),
+                                        r.getBoolean("action_required"),
+                                        r.getBoolean("payment_attention"),
+                                        r.getObject("refund_command_id", UUID.class),
+                                        r.getObject("refund_id", UUID.class),
+                                        r.getObject("phase_started_at", OffsetDateTime.class).toInstant(),
+                                        r.getInt("poll_count")))
+                .optional();
+    }
+
+    Optional<UUID> booking(UUID checkout) {
+        return jdbc.sql("SELECT id FROM booking.confirmed_booking WHERE checkout_id=:id")
+                .param("id", checkout)
+                .query(UUID.class)
+                .optional();
+    }
+
+    CheckoutResponse response(Row row, HoldResponse hold) {
+        var request = request(row.id(), row.current()).orElseThrow();
+        UUID booking = booking(row.id()).orElse(null);
+        String status = status(row, request, hold, booking);
+        var prices =
+                jdbc.sql("SELECT seat_id,price_minor FROM booking.checkout_seat WHERE checkout_id=:id ORDER BY seat_id")
+                        .param("id", row.id())
+                        .query((r, n) -> new CheckoutResponse.Price(r.getObject(1, UUID.class), r.getLong(2)))
+                        .list();
+        return new CheckoutResponse(
+                row.id(),
+                row.hold(),
+                row.amount(),
+                row.currency(),
+                row.deadline(),
+                status,
+                booking,
+                request.view(),
+                prices);
+    }
+
+    private String status(Row row, Request request, HoldResponse hold, UUID booking) {
+        if (booking != null) {
+            return "CONFIRMED";
+        }
+        if (request.attention() || request.paymentAttention()) {
+            return "ACTION_REQUIRED";
+        }
+        if (row.resolution().equals("EXPIRED")) {
+            return "EXPIRED";
+        }
+        if (row.resolution().equals("REFUND_REQUIRED")) {
+            return "REFUNDED".equals(request.status()) ? "REFUNDED" : "REFUND_PENDING";
+        }
+        if ("DECLINED".equals(request.status())) {
+            return hold.status().equals("ACTIVE") ? "DECLINED" : "EXPIRED";
+        }
+        return "PAYMENT_PENDING";
+    }
+
+    /** Caller owns checkout, hold and sorted inventory locks. */
+    void confirm(Row row, HoldResponse hold) {
+        UUID booking = UUID.randomUUID();
+        jdbc.sql(
+                        "INSERT INTO booking.confirmed_booking(id,checkout_id,hold_id,occurrence_id) VALUES (:id,:checkout,:hold,:event)")
+                .param("id", booking)
+                .param("checkout", row.id())
+                .param("hold", hold.id())
+                .param("event", hold.occurrenceId())
+                .update();
+        jdbc.sql(
+                        "INSERT INTO booking.booked_seat SELECT :booking,occurrence_id,seat_id FROM booking.hold_seat WHERE hold_id=:hold")
+                .param("booking", booking)
+                .param("hold", hold.id())
+                .update();
+        jdbc.sql("UPDATE booking.seat_inventory SET hold_id=NULL,booking_id=:booking WHERE hold_id=:hold")
+                .param("booking", booking)
+                .param("hold", hold.id())
+                .update();
+        resolution(row.id(), "CONFIRMED");
+    }
+
+    void resolution(UUID checkout, String resolution) {
+        jdbc.sql("UPDATE booking.checkout SET resolution=:resolution WHERE id=:id")
+                .param("resolution", resolution)
+                .param("id", checkout)
+                .update();
+    }
+
+    void observe(UUID request, PaymentObservation result) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET payment_id=:payment,observed_status=:status,observed_version=:version,observed_at=clock_timestamp(),payment_attention=:attention,refund_id=:refund,last_error=NULL WHERE id=:id")
+                .param("payment", result.paymentId())
+                .param("status", result.status())
+                .param("version", result.version())
+                .param("attention", result.actionRequired())
+                .param("refund", result.refundId())
+                .param("id", request)
+                .update();
+    }
+
+    void phase(UUID request, String phase, boolean reset) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET phase=:phase"
+                                + (reset
+                                        ? ",phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0"
+                                        : "")
+                                + " WHERE id=:id")
+                .param("phase", phase)
+                .param("id", request)
+                .update();
+    }
+
+    void refund(UUID request) {
+        jdbc.sql("UPDATE booking.payment_request SET refund_command_id=COALESCE(refund_command_id,:key) WHERE id=:id")
+                .param("key", UUID.randomUUID())
+                .param("id", request)
+                .update();
+        phase(request, "REFUND", true);
+    }
+
+    void attention(UUID request, String reason) {
+        jdbc.sql("UPDATE booking.payment_request SET action_required=TRUE,last_error=:reason WHERE id=:id")
+                .param("reason", reason)
+                .param("id", request)
+                .update();
+    }
+
+    void backoff(Request request, String reason) {
+        int seconds = Math.min(10, 1 << Math.min(4, Math.max(0, request.polls() - 1)));
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET next_poll_at=clock_timestamp()+make_interval(secs=>:seconds),last_error=:reason WHERE id=:id")
+                .param("seconds", seconds)
+                .param("reason", reason)
+                .param("id", request.id())
+                .update();
+    }
+
+    List<UUID> claim() {
+        return jdbc.sql(
+                        """
+                WITH due AS (SELECT id FROM booking.payment_request WHERE phase<>'DONE' AND NOT action_required
+                  AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                UPDATE booking.payment_request r SET poll_count=poll_count+1,next_poll_at=clock_timestamp()+interval '5 seconds'
+                FROM due WHERE r.id=due.id RETURNING r.id
+                """)
+                .query(UUID.class)
+                .list();
+    }
+
+    private OffsetDateTime utc(Instant value) {
+        return value.atOffset(ZoneOffset.UTC);
+    }
+
+    record Key(String binding, UUID checkout, UUID request) {}
+
+    record Row(
+            UUID id,
+            UUID owner,
+            UUID hold,
+            long amount,
+            String currency,
+            Instant deadline,
+            UUID current,
+            String resolution) {}
+
+    record Request(
+            UUID id,
+            UUID checkout,
+            UUID previous,
+            UUID payment,
+            String phase,
+            String status,
+            long version,
+            Instant observedAt,
+            boolean attention,
+            boolean paymentAttention,
+            UUID refundCommand,
+            UUID refund,
+            Instant phaseStarted,
+            int polls) {
+        CheckoutResponse.PaymentRequest view() {
+            return new CheckoutResponse.PaymentRequest(
+                    id, previous, payment, phase, status, version, observedAt, attention || paymentAttention, refund);
+        }
+    }
+}

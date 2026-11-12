@@ -1,5 +1,16 @@
 # Container build DNS investigation
 
+## Final hosted outcome
+
+The resolver change at a2d569b passed
+[CI run 43052219590](https://github.com/Danven-Ong/distributed-ticket-booking/actions/runs/43052219590),
+including tests, Compose, host DNS preflight, runtime-image build and stack smoke.
+PR #6 is merged as bdfceb7. This verifies the fix in that hosted run; it does not
+establish why the earlier upstream resolver failed. Pending-confirmation wording
+below describes the investigation at that time and is superseded by this outcome.
+
+## Original investigation
+
 11 November 2026. Reservation PR #6 at 96493f7 passed Maven/PostgreSQL checks and
 Compose validation, but CI run 43047894388 failed building the runtime image.
 Both the initial job 130616680013 and rerun job 130618371609 could not resolve

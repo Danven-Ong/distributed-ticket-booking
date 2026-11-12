@@ -5,6 +5,7 @@
 !.env.example
 .cache
 target
+**/target
 docs
 *.log
 .idea
