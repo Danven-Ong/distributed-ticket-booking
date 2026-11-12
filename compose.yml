@@ -18,12 +18,16 @@ services:
     restart: unless-stopped
   app:
     profiles: [app]
-    build: .
+    build:
+      context: .
+      dockerfile: services/booking/Dockerfile
     environment:
       SPRING_PROFILES_ACTIVE: demo
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ticket_booking}
       DB_USER: ${POSTGRES_USER:-ticket_booking}
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      PAYMENT_URL: http://payment:8082
+      BOOKING_PAYMENT_TOKEN: ${BOOKING_PAYMENT_TOKEN:-booking-payment-local}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     depends_on:
@@ -36,5 +40,84 @@ services:
       start_period: 40s
       retries: 12
     stop_grace_period: 30s
+  simulator-db:
+    profiles: [app]
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: simulator
+      POSTGRES_USER: simulator
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - simulator-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U simulator -d simulator"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  simulator:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: services/payment-simulator/Dockerfile
+    environment:
+      SIMULATOR_DB_URL: jdbc:postgresql://simulator-db:5432/simulator
+      SIMULATOR_DB_USER: simulator
+      SIMULATOR_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      SIMULATOR_TOKEN: ${SIMULATOR_TOKEN:-local-simulator-only}
+      SIMULATOR_FAULTS_ENABLED: ${SIMULATOR_FAULTS_ENABLED:-false}
+    ports:
+      - "127.0.0.1:${SIMULATOR_PORT:-8081}:8081"
+    depends_on:
+      simulator-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8081/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 20
+    stop_grace_period: 15s
+  payment-db:
+    profiles: [app]
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_DB: payment
+      POSTGRES_USER: payment
+      POSTGRES_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${PAYMENT_DB_PORT:-5433}:5432"
+    volumes:
+      - payment-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payment -d payment"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  payment:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: services/payment/Dockerfile
+    environment:
+      PAYMENT_DB_URL: jdbc:postgresql://payment-db:5432/payment
+      PAYMENT_DB_USER: payment
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
+      BOOKING_PAYMENT_TOKEN: ${BOOKING_PAYMENT_TOKEN:-booking-payment-local}
+      PROVIDER_URL: http://simulator:8081
+      PROVIDER_TOKEN: ${SIMULATOR_TOKEN:-local-simulator-only}
+    ports:
+      - "127.0.0.1:${PAYMENT_PORT:-8082}:8082"
+    depends_on:
+      payment-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8082/actuator/health/readiness"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 20
+    stop_grace_period: 30s
 volumes:
   postgres-data:
+  simulator-data:
+  payment-data:

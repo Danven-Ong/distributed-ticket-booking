@@ -1,5 +1,14 @@
 # Distributed Ticket Booking System
 
+Booking, payment and the provider simulator are independently runnable applications
+with privately owned databases and migrations. Payment owns attempts, provider
+integration and financial recovery; booking owns checkout/inventory/confirmation.
+See [the architecture decision](docs/architecture/decisions/0006-separate-payment-service.md)
+and [local service verification](docs/development/payment-service-verification.md).
+All application code lives under services/. The root POM coordinates builds only;
+each service retains its own POM, Dockerfile and executable. See the
+[structure and dependency guide](docs/architecture/service-structure.md).
+
 In development: Java/Spring Boot ticket booking backend with PostgreSQL,
 concurrency-safe reservations, idempotent checkout, payment recovery and Kafka.
 
@@ -11,7 +20,13 @@ Username/password authentication uses PostgreSQL-backed accounts and shared sess
 Authenticated holds support atomic allocation of 1–6 assigned seats, database-time
 expiry, owner-scoped retrieval/release and durable successful-request idempotency.
 Catalog tables describe definitions; booking tables own live seat pointers and hold
-membership. Checkout, confirmed bookings, payment recovery and Kafka remain future work.
+membership. Owner-only checkout snapshots server prices and supports sequential
+payment attempts after confirmed decline, durable payment reconciliation,
+late-success refunds and permanent confirmed-seat ownership. Booking coordinates
+through authenticated HTTP with payment; payment alone contacts the separate
+provider simulator. Both boundaries recover durable work after failure.
+Kafka, booking history/cancellation,
+live availability and the client remain future work.
 
 ## Prerequisites
 
@@ -28,7 +43,7 @@ In PowerShell, from this repository:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-# Edit .env and choose POSTGRES_PASSWORD before starting.
+# Set POSTGRES_PASSWORD, PAYMENT_DB_PASSWORD and BOOKING_PAYMENT_TOKEN in .env.
 docker compose --profile app up --build --detach --wait
 Invoke-RestMethod http://localhost:8080/actuator/health/readiness
 ```
@@ -39,6 +54,13 @@ Compose loads `.env` and supplies runtime credentials; secrets are not in images
 Compose enables the `demo` profile: one synthetic concert and six assigned seats.
 It also creates synthetic users `alice` and `bob`, both with password `demo-password`.
 This profile permits loopback HTTP cookies; use HTTPS and secure cookies outside local demos.
+The app profile runs six containers: booking :8080, payment :8082, provider :8081
+and three PostgreSQL databases. BOOKING_PAYMENT_TOKEN authenticates booking to
+payment; SIMULATOR_TOKEN authenticates payment to provider. Fault controls are
+disabled by default. Internal APIs reject customer cookies without service
+credentials. Existing V5 users must follow the
+[verified cutover](docs/development/checkout-recovery.md) before starting booking;
+the migration refuses to erase unverified legacy payments.
 
 ## Authentication API
 
@@ -121,15 +143,61 @@ with Retry-After. Retry uncertain responses with the same key and bounded backof
 See the [full reservation contract](docs/development/reservations-scope.md) and
 [allocation decision](docs/architecture/decisions/0004-reservation-allocation.md).
 
+## Checkout API
+
+With an active `$hold` and the same authenticated `$browser`/CSRF `$headers`:
+
+```powershell
+$checkoutHeaders = $headers.Clone()
+$checkoutHeaders['Idempotency-Key'] = [guid]::NewGuid().ToString()
+$checkoutBody = @{ holdId = $hold.id } | ConvertTo-Json
+$checkout = Invoke-RestMethod "$api/checkouts" -Method Post -WebSession $browser `
+    -Headers $checkoutHeaders -ContentType 'application/json' -Body $checkoutBody
+Invoke-RestMethod "$api/checkouts/$($checkout.id)" -WebSession $browser
+# Repeat the same POST/key/body after a lost response; never invent a new payment ID.
+```
+
+Create the hold again if the preceding reservation example released it. Checkout
+saves per-seat SGD prices once; holding a seat does not lock its price. Creation
+returns before payment is resolved. Poll checkout GET for PAYMENT_PENDING,
+CONFIRMED, DECLINED, EXPIRED, REFUND_PENDING, REFUNDED or ACTION_REQUIRED.
+
+Only after GET reports a confirmed DECLINED attempt, while the original hold is
+still active, request another attempt:
+
+```powershell
+$retryHeaders = $headers.Clone()
+$retryHeaders['Idempotency-Key'] = [guid]::NewGuid().ToString()
+$checkout = Invoke-RestMethod "$api/checkouts/$($checkout.id)" -WebSession $browser
+$retryBody = @{ previousPaymentId = $checkout.paymentRequest.paymentId } | ConvertTo-Json
+Invoke-RestMethod "$api/checkouts/$($checkout.id)/payment-attempts" -Method Post `
+    -WebSession $browser -Headers $retryHeaders -ContentType 'application/json' -Body $retryBody
+```
+
+Use a refreshed checkout response to identify its current declined attempt. A new
+retry returns 202 with a durable request ID/Location, or 200 for replay. Payment
+assigns its financial ID asynchronously; checkout.paymentRequest exposes it once
+known, plus observation time/version. A new attempt gets a new payment ID;
+network retries reuse existing booking command/payment IDs.
+Concurrent requests targeting one decline converge. Unknown outcomes block new
+attempts, and retries never extend expiry. Confirmation after deadline is refused
+and successful payment is refunded. Confirmed seats remain booked after expiry;
+hold release then returns 409. See the [checkout contract](docs/development/checkout-scope.md),
+[payment-service decision](docs/architecture/decisions/0006-separate-payment-service.md)
+and [recovery runbook](docs/development/checkout-recovery.md).
+
 ## Run Java locally
 
 ```powershell
 docker compose up --detach --wait postgres
+docker compose --profile app up --build --detach --wait payment simulator
 $env:DB_URL = 'jdbc:postgresql://localhost:5432/ticket_booking'
 $env:DB_USER = 'ticket_booking'
 $env:DB_PASSWORD = 'your-password-from-.env'
 $env:SPRING_PROFILES_ACTIVE = 'demo' # Optional synthetic catalog data
-.\mvnw.cmd spring-boot:run
+$env:PAYMENT_URL = 'http://localhost:8082'
+$env:BOOKING_PAYMENT_TOKEN = 'your-booking-payment-token-from-.env'
+.\mvnw.cmd -f services/booking/pom.xml spring-boot:run
 ```
 
 Change the DB variables if you change the database/user/port in `.env`. Spring
@@ -141,58 +209,73 @@ containerized app, since both use port 8080. On Linux/macOS use `./mvnw` and
 
 ```powershell
 .\mvnw.cmd test                 # Unit tests; no Docker
-.\mvnw.cmd verify               # Also PostgreSQL integration tests; Docker required
-.\mvnw.cmd verify -Dreservation.benchmark=true # Also the opt-in two-instance baseline
-.\mvnw.cmd package -DskipTests   # Executable JAR build only
+.\mvnw.cmd clean verify        # Builds all services in test order; Docker required
+.\mvnw.cmd clean verify -Dreservation.benchmark=true # Also the opt-in two-instance baseline
+.\mvnw.cmd package -DskipTests   # Builds all three executable JARs
 docker compose config --quiet
 ```
 
-Testcontainers uses a separate disposable PostgreSQL database, never the Compose
-database. Integration tests check migrations and real HTTP readiness. They fail
+Testcontainers uses separate disposable PostgreSQL databases, never Compose data.
+Service tests launch independent JAR processes over HTTP, without adding service
+implementation classes to booking. Tests check migrations and real HTTP readiness. They fail
 if Docker is unavailable rather than silently skip. First-time resolution needs
 internet; cached unit tests support `mvnw.cmd -o test`.
 
-GitHub Actions is configured to verify tests, validate Compose, build the image
-and smoke-test the stack. Foundation/catalog CI passed on PR #4 and authentication
-CI passed on PR #5. Reservation CI remains pending submission.
-Local verification passed on 9 November 2026: two unit tests, six PostgreSQL
-integration tests, executable packaging, Compose validation, image build and healthy
-app/database startup. HTTP readiness returned 200/UP; runtime UID was 10001.
-Docker Desktop was already installed; starting its engine enabled these checks.
+GitHub Actions builds all three artifacts, verifies tests, validates Compose and smoke-tests
+the stack. The merged reservation increment has passing hosted CI for its earlier
+layout and behavior. Checkout and separate-service changes have local verification;
+their hosted CI is pending publication of a pull request. The workflow runs on pull
+requests and pushes to main. Normal CI excludes the opt-in contention baseline.
 
-Authentication verification on 10 November 2026 passed 2 unit and 12 PostgreSQL
-integration tests, including two app instances sharing/revoking a session. Compose
-validation, final image build/start and HTTP login/logout smoke checks also passed.
-See [verification evidence and local tooling details](docs/development/authentication-verification.md).
+The local suite includes shared/revoked sessions, atomic multi-seat allocation,
+owner-scoped replay, contention, sequential payment attempts, lost-response/restart
+recovery, refunds and expiry/replacement races. Container smoke verifies scheduled
+checkout confirmation through separate payment and provider processes. Normal CI skips only
+the opt-in reservation measurement. These are bounded experiments, not a general
+capacity claim; see the dated reports for exact results and tested revisions.
 
-Reservation checks and reproducible contention measurements are recorded in
-[reservation verification](docs/development/reservations-verification.md).
+Commands, tested revisions, results and limitations are in the
+[foundation](docs/development/foundation-verification.md),
+[authentication](docs/development/authentication-verification.md),
+[reservation](docs/development/reservations-verification.md) and
+[earlier checkout](docs/development/checkout-verification.md) and
+[payment service](docs/development/payment-service-verification.md) verification reports.
+The [structure refactor report](docs/development/service-structure-verification.md)
+records the latest layout/layering regression checks.
+The [CI networking report](docs/development/ci-build-networking.md) records hosted
+build failures and the verified resolver fix.
 
 ## Layout
 
 ```text
-.github/                  CI workflows
-.mvn/                     Maven wrapper configuration
-src/main/java/com/danven/ticketbooking/
-  catalog/                Event metadata and seat layouts
-  auth/                   Account lookup, session identity and security rules
-  booking/                Reservations, inventory and bookings
-  payment/                Payment adapter and reconciliation
-  notification/           Confirmation processing
-  platform/web/           Request correlation
-src/main/resources/
-  application.yml         Runtime and health configuration
-  db/migration/           Versioned Flyway SQL
-  db/demo/                Opt-in synthetic catalog seed
-src/test/java/            Unit tests and database integration tests
-docs/architecture/        Decisions and ownership
-docs/development/         Increment scope and acceptance checks
-compose.yml               Local database and optional app
-Dockerfile                Build and non-root runtime image
+pom.xml                   Build aggregator; no application dependencies
+mvnw, mvnw.cmd, .mvn/      Shared build tooling
+services/
+  booking/                Customer-facing booking application
+    pom.xml, Dockerfile
+    src/main/java/        Auth, catalog, booking and integrations/payment
+    src/main/resources/   Booking config, migrations and demo seed
+    src/test/java/        Unit and black-box service integration tests
+  payment/                Financial authority and integrations/provider
+    pom.xml, Dockerfile
+    src/                  Payment policy, SQL repository, API and migrations
+    ops/                  Reviewed legacy financial import SQL
+  payment-simulator/      Independent external-provider stand-in
+    pom.xml, Dockerfile
+    src/                  Provider HTTP server and ledger migrations
+docs/                     Architecture, contracts, reports and runbooks
+scripts/                  Reviewed existing-V5 cutover helper
+.github/                  CI and container smoke helper
+compose.yml               Three applications and three owned databases
 ```
 
-Catalog and authentication provide reads/session identity. Booking implements holds
-and inventory transactions; payment and notification remain package placeholders.
+Catalog and authentication provide reads/session identity. Booking implements holds,
+checkout and permanent allocation. Booking's integrations/payment package contains
+its outbound HTTP adapter and coordination worker. Booking-owned PaymentCommand
+and PaymentObservation records keep application policy independent of that adapter.
+PaymentService owns financial decisions/transactions; PaymentRepository owns SQL.
+Payment's integrations/provider package contains only the provider HTTP adapter.
+Notification remains a package placeholder.
 Create new migrations for schema changes; do not modify applied migrations.
 See [foundation decision](docs/architecture/decisions/0001-foundation.md) and
 [scope](docs/development/foundation-scope.md).
