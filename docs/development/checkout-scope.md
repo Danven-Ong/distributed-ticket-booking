@@ -95,5 +95,7 @@ timeouts, 1/2/4/8/10-second backoff and two-minute per-phase automatic budgets.
 No HTTP occurs within inventory or financial mutation transactions. Financial
 and coordination exhaustion remain durable/actionable, never assumed declined.
 See the [recovery/cutover runbook](checkout-recovery.md) and
-[verification report](payment-service-verification.md). Kafka, callbacks, history,
-customer cancellation, availability/UI and cloud provisioning are excluded.
+[verification report](payment-service-verification.md). Owner-only confirmed booking
+details and cursor-paginated history are described in the [README](../../README.md#booking-details-and-history-api).
+Kafka, callbacks, customer cancellation, availability/UI and cloud provisioning
+remain excluded.

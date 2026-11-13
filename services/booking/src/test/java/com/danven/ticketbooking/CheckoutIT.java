@@ -192,6 +192,16 @@ class CheckoutIT {
             var confirmed = awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(confirmed.path("amountMinor").asLong()).isEqualTo(20000);
             assertThat(confirmed.path("deadline")).isEqualTo(c.path("deadline"));
+            var bookingResponse = alice.send(
+                    "GET", "/api/v1/bookings/" + confirmed.path("bookingId").asText(), null, null, false);
+            assertThat(bookingResponse.statusCode()).isEqualTo(200);
+            var booking = tree(bookingResponse);
+            assertThat(booking.path("checkoutId").asText()).isEqualTo(checkout.toString());
+            assertThat(booking.path("amountMinor").asLong()).isEqualTo(20000);
+            assertThat(booking.path("seats").size()).isEqualTo(2);
+            for (var seat : booking.path("seats")) {
+                assertThat(seat.path("priceMinor").asLong()).isEqualTo(10000);
+            }
             assertThat(bob.send("GET", "/api/v1/checkouts/" + checkout, null, null, false).statusCode()).isEqualTo(404);
             assertThat(bob.create(hold, key).statusCode()).isEqualTo(404);
             assertThat(anonymous.send("GET", "/api/v1/checkouts/" + checkout, null, null, false).statusCode())

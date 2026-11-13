@@ -25,8 +25,9 @@ payment attempts after confirmed decline, durable payment reconciliation,
 late-success refunds and permanent confirmed-seat ownership. Booking coordinates
 through authenticated HTTP with payment; payment alone contacts the separate
 provider simulator. Both boundaries recover durable work after failure.
-Kafka, booking history/cancellation,
-live availability and the client remain future work.
+Owner-only booking details and cursor-paginated history expose confirmed purchases
+with saved checkout prices. Kafka, customer cancellation, live availability and
+the client remain future work.
 
 ## Prerequisites
 
@@ -142,6 +143,47 @@ Occupied seats return 409; recognized transient database contention returns 503
 with Retry-After. Retry uncertain responses with the same key and bounded backoff.
 See the [full reservation contract](docs/development/reservations-scope.md) and
 [allocation decision](docs/architecture/decisions/0004-reservation-allocation.md).
+
+## Booking details and history API
+
+After login, use the same authenticated `$browser` session:
+
+```powershell
+$api = 'http://localhost:8080/api/v1'
+$page = Invoke-RestMethod "$api/bookings?limit=20" -WebSession $browser
+$page.items
+if ($page.nextCursor) {
+    $next = Invoke-RestMethod "$api/bookings?limit=20&cursor=$($page.nextCursor)" -WebSession $browser
+}
+if ($page.items.Count -gt 0) {
+    Invoke-RestMethod "$api/bookings/$($page.items[0].id)" -WebSession $browser
+}
+```
+
+Both routes return only the signed-in customer's confirmed bookings and use
+`Cache-Control: no-store`. Detail contains `id`, `checkoutId`, `holdId`,
+`confirmedAt`, `status` (`CONFIRMED`), `event` (`id`, `title`, `venue`, `startsAt`),
+`amountMinor`, `currency` and `seats` (`seatId`, `label`, `priceMinor`). Seats are
+ordered by current label, then ID. Prices and total come from the immutable
+checkout snapshot, in SGD cents; event metadata and seat labels come from the
+current catalog and are not historical snapshots.
+
+History returns `{items, nextCursor}`. Each item contains `id`, `confirmedAt`,
+`status`, `event`, `amountMinor`, `currency` and `seatCount`. The limit defaults to
+20 and must be 1–100. Order is `confirmed_at DESC, id DESC`; pass `nextCursor`
+unchanged to continue after the last returned booking. A null cursor means the
+end; an empty history has `items: []` and `nextCursor: null`. No total count is
+computed. A client can append results for Load more or replace its current page.
+
+Each request uses a consistent read-only database snapshot. Separate requests do
+not share a frozen snapshot: newly committed records before the cursor boundary
+can appear on subsequent pages. Newer records require refreshing the first page.
+Cursors are opaque versioned positions, not credentials; every query still checks
+the session owner. Missing or another customer's booking returns the same 404.
+Missing authentication returns 401; malformed IDs, cursors or limits return 400
+Problem Details. These GETs need no CSRF header or idempotency key. Pending,
+declined and refund-recovery checkouts are not booking history; use checkout GET.
+Customer cancellation and live seat availability remain separate future work.
 
 ## Checkout API
 
