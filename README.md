@@ -27,26 +27,24 @@ payment and a provider simulator run as separate services with their own databas
 
 ## Implemented capabilities
 
-- **Live seat availability:** Public, advisory seat states evaluated with database-time
-  hold expiry; transactional allocation remains authoritative.
-- **Concurrency-safe reservations:** Atomic holds for 1–6 seats, using PostgreSQL
-  row-level locks and constraints to prevent double booking across application instances.
-- **Idempotent checkout:** Durable request keys make retries safe after lost responses.
-  Checkout saves purchase prices and preserves the original hold deadline.
+- **Live seat availability:** Advisory seat states with database-time hold expiry;
+  transactional allocation remains authoritative.
+- **Concurrency-safe reservations:** Atomic 1–6 seat holds with PostgreSQL row-level
+  locking and constraints to prevent double booking across application instances.
+- **Idempotent checkout:** Durable request keys, lost-response recovery, saved prices
+  and unchanged hold deadlines.
 - **Payment microservice:** Separate financial ownership, database migrations and
-  authenticated service-to-service HTTP APIs; a standalone simulator acts as the provider.
-- **Fault recovery and compensation:** Durable work, reconciliation and bounded retries
-  recover interrupted operations. Late payment success triggers a refund when seats
-  can no longer be confirmed; unresolved outcomes block new attempts.
-- **Customer cancellation:** Whole-booking cancellation before event start releases all
-  seats atomically and requests a recoverable full refund; purchase history is retained.
-- **Authentication and authorization:** Shared sessions, CSRF protection and owner-only
-  access to holds, checkouts and cursor-paginated booking history.
-- **Concurrency and failure testing:** Integration tests cover allocation races,
-  duplicate requests, timeouts, lost responses, restarts, refunds and database upgrades.
+  authenticated service-to-service HTTP APIs.
+- **Fault recovery and compensation:** Durable commands, reconciliation and bounded
+  retries recover interrupted payments; successful payments are refunded when booking confirmation is no longer possible.
+- **Customer cancellation:** Whole-booking cancellation, atomic inventory release,
+  recoverable full refunds and retained purchase history.
+- **Authentication and authorization:** Shared database-backed sessions, CSRF
+  protection and owner-only access with cursor-paginated booking history.
+- **Concurrency and failure testing:** PostgreSQL integration tests cover allocation
+  races, duplicate requests, timeouts, lost responses, restarts and database upgrades.
 
-A browser client, Kafka/outbox and
-cloud deployment remain future work. Payments are simulated; no real charges are made.
+Payments are simulated. Browser client, Kafka/outbox and cloud deployment are planned.
 
 ## Architecture
 
@@ -60,17 +58,15 @@ flowchart LR
     Provider --> ProviderDB[(Provider PostgreSQL)]
 ```
 
-Booking owns catalog, identity, inventory and confirmation. Payment owns attempts,
-provider integration and refunds. Each service has its own executable, image and
-migrations. Durable commands and polling coordinate recovery across services;
-network calls run outside database mutation transactions.
-See the [booking workflow](docs/workflow.md).
+Booking owns catalog, identity, inventory and bookings. Payment owns financial
+processing and refunds. Services have separate builds, container images, databases
+and migrations. Durable commands and scheduled polling coordinate recovery, with
+HTTP calls outside inventory transactions. See the [workflow](docs/workflow.md).
 
 ## Quick start
 
-Install Docker Desktop (Linux containers) and PowerShell. Docker builds everything;
-no local Java or Maven installation is needed. From the repository root, with
-Docker running and internet access for the first build:
+Requires Docker Desktop (Linux containers) and PowerShell. With Docker running,
+run from the repository root:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -78,17 +74,14 @@ docker compose --profile app up --build --detach --wait
 ./.github/scripts/checkout-smoke.ps1
 ```
 
-The last command tests login, a two-seat hold, checkout and payment confirmation.
-Expected output starts with `Checkout smoke passed`. It permanently books two
-demo seats. On later runs, add `-SeatOffset 2` or `-SeatOffset 4` to the smoke
-command to use another unbooked pair.
+The smoke test covers login through confirmation and books two demo seats.
+For later runs, add `-SeatOffset 2` or `-SeatOffset 4` to use another pair.
 
 Browse the [event catalog](http://localhost:8080/api/v1/events). The local demo
 includes one concert, six seats and users `alice`/`bob` with password
-`demo-password`. Example credentials and HTTP cookies are for local use.
+`demo-password`.
 
 Stop with `docker compose --profile app down`; stored data is preserved.
-Existing V5 installations need the [legacy cutover](scripts/README.md#legacy-v5-cutover).
 
 ## Documentation
 
@@ -100,9 +93,8 @@ Existing V5 installations need the [legacy cutover](scripts/README.md#legacy-v5-
 
 ### Testing and validation
 
-[CI](.github/workflows/ci.yml) builds all services, runs PostgreSQL integration tests
-and checks the container stack through a full checkout. Tests launch separate
-payment/provider processes to exercise HTTP failures and recovery.
+[CI](.github/workflows/ci.yml) builds all services and runs PostgreSQL integration
+and container smoke tests, including payment/provider HTTP failures and recovery.
 
 To run the full suite locally, install JDK 25, set `JAVA_HOME` and keep Docker running:
 

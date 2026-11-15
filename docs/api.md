@@ -31,16 +31,8 @@ Limit: 1–100 (default 20). Offset: 0–10000 (default 0). Seats show layout, n
 | --- | --- |
 | `/events/{id}/availability` | `{occurrenceId, startsAt, asOf, seats: [{id, status}]}` |
 
-Status is `AVAILABLE`, `HELD` or `BOOKED`, ordered by seat label then ID as in the
-layout endpoint. `asOf` is the database statement time used for every hold-expiry
-comparison. Released holds and holds expiring at or before `asOf` are available;
-uncancelled bookings remain booked. Cancelled seats are available unless allocated again. Includes seats without inventory rows.
-
-Returns 200 with empty `seats` for an empty layout, 404 for a missing performance
-and 400 for a malformed UUID. Responses use `Cache-Control: no-store`; no owner,
-hold or booking identities are exposed. Availability is advisory: a later hold
-can return 409 after another customer claims a seat. Started performances remain
-readable; `AVAILABLE` describes occupancy, while hold creation rejects started events.
+Status: `AVAILABLE`, `HELD` or `BOOKED`, ordered by label/ID; `asOf` is the
+snapshot time. Returns empty `seats` for an empty layout. `Cache-Control: no-store`.
 
 ## Holds
 
@@ -70,39 +62,23 @@ Supply 1–6 distinct seats from one performance.
 
 Limit: 1–100 (default 20). Pass `nextCursor` unchanged; null means the end.
 
-Booking status is `CONFIRMED` or `CANCELLED`. Detail and each history item include
-`cancellation` (null before cancellation), while retaining original prices and seats.
-Checkout GET reports `CANCELLED` after cancellation; the original hold also reports
-`CANCELLED` and remains consumed.
+Status: `CONFIRMED` or `CANCELLED`; `cancellation` is null until cancelled.
+Hold and checkout GET also report `CANCELLED` after cancellation.
 
 ## Customer cancellation
 
 | Method and path | Body and result |
 | --- | --- |
-| POST `/bookings/{id}/cancellation` | No body; requires session, CSRF and `Idempotency-Key`; 202 accepted, 200 existing cancellation; Location is booking GET |
+| POST `/bookings/{id}/cancellation` | No body; `Idempotency-Key` required; 202 new, 200 existing; Location is booking GET |
 
-Returns `{id, bookingId, cancelledAt, status: CANCELLED, refund: {status, amountMinor,
-currency, observedAt, actionRequired}}`. Booking detail/history expose the same object.
-Refund status is `PENDING` or `REFUNDED`; `observedAt` timestamps the latest saved
-payment observation, which may predate cancellation. Pending includes unknown or
-unavailable outcomes; `actionRequired` signals exhausted recovery or an inconsistent
-response. A 202 confirms cancellation and durable refund work, not refund completion.
-
-Only an owned confirmed booking is eligible, strictly before performance start by
-fresh database time after lock waits. The whole saved checkout amount is refunded;
-all seats are released together at cancellation commit. Cancellation is final even
-while the refund is pending. Missing and foreign bookings both return 404; cutoff
-returns 409. Responses use `Cache-Control: no-store`.
-
-Keys are customer-scoped and bound to a booking. Same/different-key repeats converge
-on one cancellation and return current refund progress, including after cutoff;
-reusing a successful key for another booking returns 409. Rolled-back requests
-consume no key. Repeating a cancellation does not reset a recovery budget.
+Owned confirmed bookings before event start; cutoff returns 409, successful repeats
+remain valid. Refund: `PENDING` or `REFUNDED`; 202 means accepted, not refunded.
 
 ## Keys and errors
 
 `Idempotency-Key`: 1–128 ASCII letters, digits or `. _ : -`.
-Reuse the same key and body when retrying a request.
+Keys are account-scoped and bound to the request; changed binding returns 409.
+Reuse the same key and body when retrying.
 
 Customer API errors use Problem Details JSON.
 
