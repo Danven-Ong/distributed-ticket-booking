@@ -192,8 +192,8 @@ class CheckoutIT {
             var confirmed = awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(confirmed.path("amountMinor").asLong()).isEqualTo(20000);
             assertThat(confirmed.path("deadline")).isEqualTo(c.path("deadline"));
-            var bookingResponse = alice.send(
-                    "GET", "/api/v1/bookings/" + confirmed.path("bookingId").asText(), null, null, false);
+            var bookingResponse =
+                    alice.send("GET", "/api/v1/bookings/" + confirmed.path("bookingId").asText(), null, null, false);
             assertThat(bookingResponse.statusCode()).isEqualTo(200);
             var booking = tree(bookingResponse);
             assertThat(booking.path("checkoutId").asText()).isEqualTo(checkout.toString());
@@ -456,7 +456,7 @@ class CheckoutIT {
             var r2 = alice.retry(checkout, p1, key());
             UUID next = id(tree(r2));
             service.apply(
-                    oldRequest,
+                    service.work(oldRequest),
                     new PaymentObservation(
                             checkout,
                             p1,
@@ -538,7 +538,7 @@ class CheckoutIT {
                     statement.setObject(1, hold);
                     statement.executeQuery().close();
                 }
-                var waiting = pool.submit(() -> service.apply(request, observed, false));
+                var waiting = pool.submit(() -> service.apply(service.work(request), observed, false));
                 awaitCondition(
                         () ->
                                 jdbc.queryForObject(
@@ -623,7 +623,7 @@ class CheckoutIT {
             var current = alice.get(pendingCheckout);
             long version = current.path("paymentRequest").path("paymentVersion").asLong();
             service.apply(
-                    request,
+                    service.work(request),
                     new PaymentObservation(
                             pendingCheckout,
                             payment,
@@ -677,6 +677,151 @@ class CheckoutIT {
                     ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
             forceFinancialDue(payment);
             awaitCheckout(alice, nextCheckout, "CONFIRMED");
+        }
+    }
+
+    @Test
+    void customerCancellationRecoversLostRefundAcceptanceAndProviderResponseAcrossRestarts() throws Exception {
+        var committed = new CountDownLatch(1);
+        var proxy = stallAcceptance(paymentPort, committed);
+        try (var alice = new Browser("alice", port);
+                var aliceReplica = new Browser("alice", secondPort);
+                var bob = new Browser("bob", port);
+                var pool = Executors.newVirtualThreadPerTaskExecutor();
+                var slow =
+                        new PaymentServiceClient(
+                                json,
+                                URI.create("http://localhost:" + proxy.getAddress().getPort()),
+                                "booking-secret")) {
+            fault("SUCCESS", 0, false, true);
+            UUID originalHold = hold(alice, 2);
+            var confirmed = awaitCheckout(alice, id(tree(alice.create(originalHold, key()))), "CONFIRMED");
+            UUID checkout = id(confirmed), request = requestId(confirmed), paymentId = paymentId(confirmed);
+            var stale = service.work(request);
+            String path = "/api/v1/bookings/" + confirmed.path("bookingId").asText() + "/cancellation";
+            ServiceProcesses.stop(providerProcess);
+            var cancellations =
+                    cohort(
+                            6,
+                            i ->
+                                    (i % 2 == 0 ? alice : aliceReplica)
+                                            .send(
+                                                    "POST",
+                                                    path,
+                                                    null,
+                                                    "cancel-" + checkout + "-" + (i < 3 ? 0 : i),
+                                                    true));
+            assertThat(cancellations.stream().filter(r -> r.statusCode() == 202).count()).isEqualTo(1);
+            assertThat(cancellations).allSatisfy(r -> assertThat(r.statusCode()).isIn(200, 202));
+            UUID command = service.work(request).refundCommand();
+            var pending = pool.submit(() -> new BookingPaymentRecovery(service, slow).process(request));
+            assertThat(committed.await(6, TimeUnit.SECONDS)).isTrue();
+            UUID replacement = id(tree(rehold(bob, originalHold))); // HTTP is stalled, inventory is unlocked.
+            pending.get(8, TimeUnit.SECONDS);
+            assertThat(alice.get(checkout).path("status").asText()).isEqualTo("CANCELLED");
+            assertThat(service.work(request).phase()).isEqualTo("REFUND");
+            assertThat(
+                            financial.queryForObject(
+                                    "SELECT count(*) FROM payment.refund WHERE payment_id=?", Integer.class, paymentId))
+                    .isEqualTo(1);
+            ServiceProcesses.stop(paymentProcess);
+            ServiceProcesses.stop(otherPaymentProcess);
+            providerProcess =
+                    ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+            paymentProcess = startPayment(paymentPort);
+            otherPaymentProcess = startPayment(otherPaymentPort);
+            restartBooking();
+            // Reacquire a customer session through the restarted booking replica as well.
+            try (var restartedAlice = new Browser("alice", secondPort)) {
+                assertThat(restartedAlice.send("POST", path, null, "after-restart", true).statusCode()).isEqualTo(200);
+            }
+            var replacementCheckout = tree(bob.create(replacement, key()));
+            var replacementConfirmed = awaitCheckout(bob, id(replacementCheckout), "CONFIRMED");
+            awaitCondition(
+                    () -> {
+                        recovery.process(request);
+                        return "REFUNDED".equals(alice.get(checkout).path("paymentRequest").path("paymentStatus").asText());
+                    });
+            awaitProvider(paymentId, "REFUNDED");
+            service.apply(stale, null, true);
+            service.apply(stale, null, false);
+            var result = tree(alice.send("POST", path, null, "final-replay", true));
+            assertThat(result.path("refund").path("status").asText()).isEqualTo("REFUNDED");
+            assertThat(result.path("refund").path("actionRequired").asBoolean()).isFalse();
+            assertThat(service.work(request).refundCommand()).isEqualTo(command);
+            assertThat(service.work(request).phase()).isEqualTo("DONE");
+            assertThat(
+                            financial.queryForObject(
+                                    "SELECT count(*) FROM payment.refund WHERE payment_id=?", Integer.class, paymentId))
+                    .isEqualTo(1);
+            assertThat(
+                            count(
+                                    "booking.seat_inventory",
+                                    "booking_id",
+                                    UUID.fromString(replacementConfirmed.path("bookingId").asText())))
+                    .isEqualTo(2);
+            assertThat(
+                            count(
+                                    "booking.booked_seat",
+                                    "booking_id",
+                                    UUID.fromString(confirmed.path("bookingId").asText())))
+                    .isEqualTo(2);
+        } finally {
+            proxy.stop(0);
+        }
+    }
+
+    @Test
+    void cancelledBookingKeepsTruthfulRefundStatusWhenBothRecoveryBudgetsExhaust() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            var confirmed = awaitCheckout(alice, id(tree(alice.create(hold(alice, 1), key()))), "CONFIRMED");
+            UUID checkout = id(confirmed), request = requestId(confirmed), paymentId = paymentId(confirmed);
+            String path = "/api/v1/bookings/" + confirmed.path("bookingId").asText() + "/cancellation";
+            ServiceProcesses.stop(providerProcess);
+            assertThat(alice.send("POST", path, null, key(), true).statusCode()).isEqualTo(202);
+            recovery.process(request);
+            financial.update(
+                    "UPDATE payment.attempt SET phase_started_at=clock_timestamp()-interval '3 minutes',next_poll_at=clock_timestamp() WHERE id=?",
+                    paymentId);
+            awaitCondition(
+                    () ->
+                            financial.queryForObject(
+                                    "SELECT action_required FROM payment.attempt WHERE id=?",
+                                    Boolean.class,
+                                    paymentId));
+            recovery.process(request);
+            jdbc.update(
+                    "UPDATE booking.payment_request SET phase_started_at=clock_timestamp()-interval '3 minutes' WHERE id=?",
+                    request);
+            recovery.process(request);
+            assertThat(service.work(request).attention()).isTrue();
+            var replay = tree(alice.send("POST", path, null, key(), true));
+            assertThat(replay.path("status").asText()).isEqualTo("CANCELLED");
+            assertThat(replay.path("refund").path("status").asText()).isEqualTo("PENDING");
+            assertThat(replay.path("refund").path("actionRequired").asBoolean()).isTrue();
+            assertThat(service.work(request).attention()).isTrue();
+            providerProcess =
+                    ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+            financial.update(
+                    "UPDATE payment.attempt SET action_required=FALSE,version=version+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp() WHERE id=?",
+                    paymentId);
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=FALSE,generation=generation+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp() WHERE id=?",
+                    request);
+            awaitCondition(
+                    () -> {
+                        recovery.process(request);
+                        return service.work(request).phase().equals("DONE");
+                    });
+            assertThat(alice.get(checkout).path("status").asText()).isEqualTo("CANCELLED");
+            assertThat(
+                            financial.queryForObject(
+                                    "SELECT status FROM payment.attempt WHERE id=?", String.class, paymentId))
+                    .isEqualTo("REFUNDED");
+            assertThat(
+                            financial.queryForObject(
+                                    "SELECT count(*) FROM payment.refund WHERE payment_id=?", Integer.class, paymentId))
+                    .isEqualTo(1);
         }
     }
 

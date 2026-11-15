@@ -14,4 +14,5 @@ public record PaymentCommand(
         UUID payment,
         String phase,
         UUID refundCommand,
-        boolean attention) {}
+        boolean attention,
+        long generation) {}

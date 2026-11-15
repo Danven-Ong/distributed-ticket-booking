@@ -237,7 +237,7 @@ class BookingIT {
             return new Purchase(event, hold, checkoutId, null);
         }
         checkouts.apply(
-                UUID.fromString(checkout.path("paymentRequest").path("id").asText()),
+                checkouts.work(UUID.fromString(checkout.path("paymentRequest").path("id").asText())),
                 new PaymentObservation(
                         checkoutId,
                         UUID.randomUUID(),

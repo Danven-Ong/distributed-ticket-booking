@@ -99,7 +99,19 @@ class CheckoutUpgradeIT {
             assertThat(b.queryForObject("SELECT count(*) FROM booking.payment_attempt", Integer.class)).isEqualTo(1);
             b.execute("CREATE TABLE booking.payment_cutover_verified(payment_id UUID PRIMARY KEY)");
             b.update("INSERT INTO booking.payment_cutover_verified VALUES (?)", attempt);
+            Flyway.configure().dataSource(bSource).target("7").load().migrate();
+            assertThat(
+                            b.queryForObject(
+                                    "SELECT count(*) FROM booking.booked_seat WHERE booking_id=?",
+                                    Integer.class,
+                                    confirmed))
+                    .isEqualTo(1);
             Flyway.configure().dataSource(bSource).load().migrate();
+            assertThat(
+                            b.queryForObject(
+                                    "SELECT generation FROM booking.payment_request WHERE id=?", Long.class, attempt))
+                    .isZero();
+            assertThat(b.queryForObject("SELECT count(*) FROM booking.cancellation", Integer.class)).isZero();
             assertThat(p.queryForObject("SELECT status FROM payment.attempt WHERE id=?", String.class, attempt))
                     .isEqualTo("SUCCEEDED");
             assertThat(

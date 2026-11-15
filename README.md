@@ -38,12 +38,14 @@ payment and a provider simulator run as separate services with their own databas
 - **Fault recovery and compensation:** Durable work, reconciliation and bounded retries
   recover interrupted operations. Late payment success triggers a refund when seats
   can no longer be confirmed; unresolved outcomes block new attempts.
+- **Customer cancellation:** Whole-booking cancellation before event start releases all
+  seats atomically and requests a recoverable full refund; purchase history is retained.
 - **Authentication and authorization:** Shared sessions, CSRF protection and owner-only
   access to holds, checkouts and cursor-paginated booking history.
 - **Concurrency and failure testing:** Integration tests cover allocation races,
   duplicate requests, timeouts, lost responses, restarts, refunds and database upgrades.
 
-Customer cancellation, a browser client, Kafka/outbox and
+A browser client, Kafka/outbox and
 cloud deployment remain future work. Payments are simulated; no real charges are made.
 
 ## Architecture

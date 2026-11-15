@@ -19,6 +19,27 @@ not reserve seats or expose customer identities.
    customer still holds every seat before expiry. Otherwise, booking requests a
    full refund. Confirmed seats remain booked after the original hold expires.
 
+## Cancellation and resale
+
+Before performance start, an owner can cancel the entire booking for a full refund
+of its saved checkout price. Booking checks database time after taking checkout,
+hold and ordered inventory locks. One transaction saves the final cancellation,
+releases every seat still owned by that booking and queues a durable refund command.
+Refund HTTP runs after commit through the existing booking and payment workers.
+Payment never infers a refund from booking being unreachable.
+
+Released seats can be held and confirmed again while the original refund is pending.
+Historical booked-seat membership is retained separately from current inventory:
+multiple purchases can reference the same occurrence/seat over time, while the
+inventory primary key and locked allocation transaction control its current owner.
+Stale worker results are fenced by coordination generation/phase and payment version;
+refund recovery never mutates inventory or reactivates the cancelled booking.
+
+Cancellation remains final during outages or exhausted recovery. Refund progress
+stays pending, with an observation timestamp and operator-attention flag, until
+payment confirms completion. The same refund/payment identities survive retries,
+lost responses, restarts and operator resume.
+
 ## Retries and recovery
 
 - Repeating a request with the same idempotency key does not create a duplicate booking or payment.
@@ -31,7 +52,7 @@ not reserve seats or expose customer identities.
 
 ## Booking history
 
-Customers can view only their own confirmed bookings. Purchase prices stay fixed;
+Customers can view only their own purchases, including cancelled bookings. Purchase prices stay fixed;
 seat labels and event details reflect the current catalog. History is paginated,
 with the newest confirmations first.
 

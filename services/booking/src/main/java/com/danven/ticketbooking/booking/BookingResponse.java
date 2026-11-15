@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
-/** Confirmed purchase terms; event metadata and seat labels reflect the current catalog. */
+/** Saved purchase terms and cancellation progress; event metadata and seat labels reflect the current catalog. */
 public record BookingResponse(
         UUID id,
         UUID checkoutId,
@@ -14,7 +14,8 @@ public record BookingResponse(
         Event event,
         long amountMinor,
         String currency,
-        List<Seat> seats) {
+        List<Seat> seats,
+        CancellationResponse cancellation) {
     public record Event(UUID id, String title, String venue, Instant startsAt) {}
 
     public record Seat(UUID seatId, String label, long priceMinor) {}
@@ -26,7 +27,8 @@ public record BookingResponse(
             Event event,
             long amountMinor,
             String currency,
-            int seatCount) {}
+            int seatCount,
+            CancellationResponse cancellation) {}
 
     public record Page(List<Summary> items, String nextCursor) {}
 }

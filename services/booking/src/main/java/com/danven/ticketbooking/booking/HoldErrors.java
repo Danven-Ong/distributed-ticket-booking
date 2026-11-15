@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /** A rolled-back lock/deadlock/statement timeout is distinct from an occupied-seat conflict. */
-@RestControllerAdvice(assignableTypes = {HoldController.class, CheckoutController.class})
+@RestControllerAdvice(assignableTypes = {HoldController.class, CheckoutController.class, BookingController.class})
 class HoldErrors {
     /** Driver SQL-state fallback: this Spring/driver combination does not classify PostgreSQL 55P03. */
     @ExceptionHandler(UncategorizedSQLException.class)

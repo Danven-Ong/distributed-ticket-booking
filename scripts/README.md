@@ -40,26 +40,39 @@ If booking coordination is also flagged, resume its **request ID** in booking:
 
 ```sql
 UPDATE booking.payment_request
-SET action_required=FALSE,last_error=NULL,poll_count=0,
+SET action_required=FALSE,generation=generation+1,last_error=NULL,poll_count=0,
     phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp()
 WHERE id='00000000-0000-0000-0000-000000000000'
   AND action_required AND phase<>'DONE';
 ```
 
-Resume keeps the same IDs and deadline. Verify one confirmed booking or one full
-refund, with replacement inventory untouched. Persistent failures return to operator
-attention. Never refund merely because booking is unreachable; it may have confirmed.
+Resume keeps the same IDs and deadline; generation/version increments fence old
+in-flight observations. For a cancelled purchase, verify `CANCELLED` and a confirmed
+full refund, with its original price/history and replacement inventory untouched.
+Cancellation retries never clear attention flags or restart recovery budgets.
+Persistent failures return to operator attention. Never refund merely because booking is unreachable; it may have confirmed.
 
 ## Safe upgrades
 
 Add forward Flyway migrations; keep applied files unchanged. Back up data and
 preserve volumes. Session principal changes may require invalidating old sessions.
-Existing V5 installations need the legacy procedure below before starting booking.
+Fresh databases migrate through V8. Existing V5 installations need the legacy
+procedure below before starting booking.
+
+### V8 cancellation upgrade
+
+V8 preserves existing purchases/prices, adds cancellation and retry records, and
+removes historical occurrence/seat uniqueness so resale can be confirmed. Inventory
+still has one row per occurrence/seat and retains its booking-membership foreign key.
+Deploy the updated payment build for its stale-result checks. Stop all old booking
+instances/workers before applying V8 and starting the new booking build;
+old code cannot interpret cancellation or fence reopened refund work. Do not run
+mixed versions or roll back to pre-V8 code after cancellations. Back up and retain
+volumes; no payment/provider schema change or data reset is required.
 
 ### Legacy V5 cutover
 
-Fresh databases migrate directly through V7. For an existing V5 installation
-containing `booking.payment_attempt`, stop the **old booking worker** before
+For an existing V5 installation containing `booking.payment_attempt`, stop the **old booking worker** before
 deployment. Keep it stopped until verification/import succeeds. Configure
 `PAYMENT_DB_PASSWORD` and `BOOKING_PAYMENT_TOKEN` first; preserve the existing
 provider token/database password and all retained volumes.
@@ -99,4 +112,4 @@ If any step fails, keep booking stopped and retain the export backup.
 V6 refuses missing markers or unresolved work before transferring financial ownership.
 It preserves accounts, holds, prices, bookings and payment IDs. V7 adds the history
 index. Verify the original records through their APIs after startup.
-`CheckoutUpgradeIT` tests the guarded upgrade path.
+`CheckoutUpgradeIT` tests the guarded V5 cutover and populated V7-to-V8 upgrade.

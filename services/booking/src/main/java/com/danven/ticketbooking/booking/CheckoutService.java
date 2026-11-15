@@ -172,21 +172,27 @@ public class CheckoutService {
                 request.payment(),
                 request.phase(),
                 request.refundCommand(),
-                request.attention());
+                request.attention(),
+                request.generation());
     }
 
     /**
-     * @param id booking command identity
+     * @param work immutable command snapshot, including generation and phase for stale-result fencing
      * @param result authenticated payment observation or null for uncertain HTTP
      * @param deadlineRejected definitive payment API rejection before new-attempt acceptance
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
-    public void apply(UUID id, PaymentObservation result, boolean deadlineRejected) {
+    public void apply(PaymentCommand work, PaymentObservation result, boolean deadlineRejected) {
+        UUID id = work.id();
         holds.limitWaits();
         var initial = repository.request(null, id).orElseThrow();
         var row = repository.row(initial.checkout(), null, true).orElseThrow();
         var request = repository.request(row.id(), id).orElseThrow();
-        if (!row.current().equals(id) || request.phase().equals("DONE") || request.attention()) {
+        if (!row.current().equals(id)
+                || request.phase().equals("DONE")
+                || request.attention()
+                || request.generation() != work.generation()
+                || !request.phase().equals(work.phase())) {
             return;
         }
 
@@ -217,6 +223,10 @@ public class CheckoutService {
                 repository.attention(id, "Inconsistent payment version");
                 return;
             }
+            if (request.phase().equals("REFUND") && Set.of("PENDING", "DECLINED").contains(result.status())) {
+                repository.attention(id, "Unexpected financial state during refund");
+                return;
+            }
             repository.observe(id, result);
             if (result.status().equals("DECLINED")) {
                 repository.phase(id, "DONE", false);
@@ -234,12 +244,13 @@ public class CheckoutService {
                 }
                 return;
             }
-            if (result.status().equals("REFUNDED") && row.resolution().equals("REFUND_REQUIRED")) {
+            if (result.status().equals("REFUNDED")
+                    && Set.of("REFUND_REQUIRED", "CANCELLED").contains(row.resolution())) {
                 repository.phase(id, "DONE", false);
                 return;
             }
             if (Set.of("REFUND_PENDING", "REFUNDED").contains(result.status())
-                    && !row.resolution().equals("REFUND_REQUIRED")) {
+                    && !Set.of("REFUND_REQUIRED", "CANCELLED").contains(row.resolution())) {
                 repository.attention(id, "Unexpected compensation without booking decision");
                 return;
             }

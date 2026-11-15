@@ -92,8 +92,8 @@ class HoldService {
     public void release(UUID owner, UUID id) {
         repository.limitWaits();
         var hold = repository.find(owner, id, true).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "Hold not found"));
-        if (hold.status().equals("CONFIRMED")) {
-            throw error(HttpStatus.CONFLICT, "Hold has become a confirmed booking");
+        if (java.util.Set.of("CONFIRMED", "CANCELLED").contains(hold.status())) {
+            throw error(HttpStatus.CONFLICT, "Hold has become a purchase and cannot be released");
         }
         repository.release(hold);
     }

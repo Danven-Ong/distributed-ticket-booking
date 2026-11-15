@@ -27,27 +27,24 @@ class BookingService {
         var row =
                 repository
                         .find(owner, id)
-                        .orElseThrow(
-                                () ->
-                                        new ResponseStatusException(
-                                                HttpStatus.NOT_FOUND, "Booking not found"));
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Booking not found"));
         return new BookingResponse(
                 row.id(),
                 row.checkoutId(),
                 row.holdId(),
                 row.confirmedAt(),
-                "CONFIRMED",
+                row.cancellation() == null ? "CONFIRMED" : "CANCELLED",
                 row.event(),
                 row.amountMinor(),
                 row.currency(),
-                repository.seats(owner, id));
+                repository.seats(owner, id),
+                row.cancellation());
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, timeout = 10)
     public BookingResponse.Page history(UUID owner, int limit, String cursor) {
         if (limit < 1 || limit > 100) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST, "Limit must be between 1 and 100");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Limit must be between 1 and 100");
         }
         var boundary = cursor == null ? null : Cursor.parse(cursor);
         var rows =
@@ -61,9 +58,7 @@ class BookingService {
         if (selected.isEmpty()) {
             return new BookingResponse.Page(List.of(), null);
         }
-        var counts =
-                repository.seatCounts(
-                        owner, selected.stream().map(BookingRepository.Header::id).toList());
+        var counts = repository.seatCounts(owner, selected.stream().map(BookingRepository.Header::id).toList());
         var items =
                 selected.stream()
                         .map(
@@ -71,24 +66,22 @@ class BookingService {
                                         new BookingResponse.Summary(
                                                 row.id(),
                                                 row.confirmedAt(),
-                                                "CONFIRMED",
+                                                row.cancellation() == null ? "CONFIRMED" : "CANCELLED",
                                                 row.event(),
                                                 row.amountMinor(),
                                                 row.currency(),
-                                                counts.getOrDefault(row.id(), 0)))
+                                                counts.getOrDefault(row.id(), 0),
+                                                row.cancellation()))
                         .toList();
         var last = selected.getLast();
-        return new BookingResponse.Page(
-                items, more ? new Cursor(last.confirmedAt(), last.id()).encode() : null);
+        return new BookingResponse.Page(items, more ? new Cursor(last.confirmedAt(), last.id()).encode() : null);
     }
 
     /** Versioned opaque bookmark, never an authorization credential or a database snapshot. */
     private record Cursor(Instant time, UUID id) {
         String encode() {
             String value = "1|" + time + "|" + id;
-            return Base64.getUrlEncoder()
-                    .withoutPadding()
-                    .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
         }
 
         static Cursor parse(String value) {
@@ -97,8 +90,7 @@ class BookingService {
                     throw new IllegalArgumentException();
                 }
                 String[] parts =
-                        new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8)
-                                .split("\\|", -1);
+                        new String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8).split("\\|", -1);
                 if (parts.length != 3 || !parts[0].equals("1")) {
                     throw new IllegalArgumentException();
                 }
