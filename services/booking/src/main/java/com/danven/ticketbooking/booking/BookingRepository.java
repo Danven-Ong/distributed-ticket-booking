@@ -20,10 +20,14 @@ class BookingRepository {
     private static final String HEADERS =
             """
             SELECT b.id, b.checkout_id, b.hold_id, b.confirmed_at,
-                   c.amount_minor, c.currency, e.id AS event_id, e.title, e.venue, e.starts_at
+                   c.amount_minor, c.currency, e.id AS event_id, e.title, e.venue, e.starts_at,
+                   x.id AS cancellation_id, x.cancelled_at, r.observed_status, r.observed_at,
+                   r.action_required, r.payment_attention
             FROM booking.confirmed_booking b
             JOIN booking.checkout c ON c.id = b.checkout_id
             JOIN catalog.event_occurrence e ON e.id = b.occurrence_id
+            LEFT JOIN booking.cancellation x ON x.booking_id=b.id
+            LEFT JOIN booking.payment_request r ON r.id=c.current_request_id
             WHERE c.owner_id = :owner
             """;
 
@@ -44,10 +48,7 @@ class BookingRepository {
     List<Header> page(UUID owner, int size, Instant beforeTime, UUID beforeId) {
         String boundary = beforeTime == null ? "" : " AND (b.confirmed_at, b.id) < (:time, :id)";
         var query =
-                jdbc.sql(
-                                HEADERS
-                                        + boundary
-                                        + " ORDER BY b.confirmed_at DESC, b.id DESC LIMIT :size")
+                jdbc.sql(HEADERS + boundary + " ORDER BY b.confirmed_at DESC, b.id DESC LIMIT :size")
                         .param("owner", owner)
                         .param("size", size);
         if (beforeTime != null) {
@@ -71,10 +72,7 @@ class BookingRepository {
                         """)
                 .param("owner", owner)
                 .param("booking", booking)
-                .query(
-                        (r, n) ->
-                                new BookingResponse.Seat(
-                                        r.getObject(1, UUID.class), r.getString(2), r.getLong(3)))
+                .query((r, n) -> new BookingResponse.Seat(r.getObject(1, UUID.class), r.getString(2), r.getLong(3)))
                 .list();
     }
 
@@ -110,7 +108,27 @@ class BookingRepository {
                         r.getString("venue"),
                         r.getObject("starts_at", OffsetDateTime.class).toInstant()),
                 r.getLong("amount_minor"),
-                r.getString("currency"));
+                r.getString("currency"),
+                cancellation(r));
+    }
+
+    private CancellationResponse cancellation(ResultSet r) throws SQLException {
+        UUID id = r.getObject("cancellation_id", UUID.class);
+        if (id == null) {
+            return null;
+        }
+        var observed = r.getObject("observed_at", OffsetDateTime.class);
+        return new CancellationResponse(
+                id,
+                r.getObject("id", UUID.class),
+                r.getObject("cancelled_at", OffsetDateTime.class).toInstant(),
+                "CANCELLED",
+                new CancellationResponse.Refund(
+                        "REFUNDED".equals(r.getString("observed_status")) ? "REFUNDED" : "PENDING",
+                        r.getLong("amount_minor"),
+                        r.getString("currency"),
+                        observed == null ? null : observed.toInstant(),
+                        r.getBoolean("action_required") || r.getBoolean("payment_attention")));
     }
 
     record Header(
@@ -120,5 +138,6 @@ class BookingRepository {
             Instant confirmedAt,
             BookingResponse.Event event,
             long amountMinor,
-            String currency) {}
+            String currency,
+            CancellationResponse cancellation) {}
 }

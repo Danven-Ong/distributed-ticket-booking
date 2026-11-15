@@ -148,7 +148,7 @@ class SeatAvailabilityIT {
             var checkout = tree(response);
             UUID checkoutId = UUID.fromString(checkout.path("id").asText());
             checkouts.apply(
-                    UUID.fromString(checkout.path("paymentRequest").path("id").asText()),
+                    checkouts.work(UUID.fromString(checkout.path("paymentRequest").path("id").asText())),
                     new PaymentObservation(
                             checkoutId,
                             UUID.randomUUID(),

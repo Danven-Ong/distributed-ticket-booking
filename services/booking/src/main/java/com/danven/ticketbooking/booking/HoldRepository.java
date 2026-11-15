@@ -135,7 +135,8 @@ class HoldRepository {
         return jdbc.sql(
                         """
                 SELECT id, occurrence_id, created_at, expires_at,
-                    CASE WHEN EXISTS (SELECT 1 FROM booking.confirmed_booking b WHERE b.hold_id=booking.hold.id) THEN 'CONFIRMED'
+                    CASE WHEN EXISTS (SELECT 1 FROM booking.confirmed_booking b JOIN booking.cancellation x ON x.booking_id=b.id WHERE b.hold_id=booking.hold.id) THEN 'CANCELLED'
+                         WHEN EXISTS (SELECT 1 FROM booking.confirmed_booking b WHERE b.hold_id=booking.hold.id) THEN 'CONFIRMED'
                          WHEN released_at IS NOT NULL THEN 'RELEASED'
                          WHEN expires_at <= clock_timestamp() THEN 'EXPIRED' ELSE 'ACTIVE' END AS status
                 FROM booking.hold WHERE id=:id AND owner_id=:owner

@@ -1,38 +1,45 @@
 # Workflow
 
-## Booking flow
+The same background workers handle checkout payments and refunds.
 
-Customers can read public seat availability before selecting seats. One database
-snapshot reports available, held and booked seats, treating expired/released holds
-as available. This is advisory: another customer may claim a seat before the hold
-request, which then returns 409. The read takes no inventory row locks and does
-not reserve seats or expose customer identities.
+```mermaid
+flowchart LR
+    Customer[Customer] -->|Check out or cancel| Booking["Booking service<br/>Inventory and booking worker"]
+    Booking <-->|Payment / refund requests and status| Payment["Payment service<br/>Financial recovery worker"]
+    Payment <-->|Charge / refund and status| Provider[Provider simulator]
+    Booking -->|Booking and refund progress| Customer
+```
 
-1. **Hold seats.** A customer reserves 1–6 seats together for up to five minutes,
-   capped at event start. PostgreSQL prevents competing customers from claiming
-   the same seats; either the whole selection succeeds or none of it does.
-2. **Check out.** Booking saves the prices and creates a payment request.
-   The hold deadline stays unchanged.
-3. **Process payment.** The payment service contacts the provider simulator.
-   Booking checks the result without keeping inventory locked during network calls.
-4. **Confirm or refund.** Successful payment confirms the booking only if the
-   customer still holds every seat before expiry. Otherwise, booking requests a
-   full refund. Confirmed seats remain booked after the original hold expires.
+## Checkout and payment
 
-## Retries and recovery
+| Step | What happens |
+| --- | --- |
+| Reserve | A customer holds 1–6 seats together for up to five minutes, capped at event start. Availability is advisory; the hold transaction decides ownership. |
+| Check out | Booking saves the purchase prices and queues payment work without extending the hold. |
+| Pay | Booking's worker contacts payment; payment's worker processes the charge through the provider simulator. |
+| Confirm or refund | Booking confirms only if every seat is still held before the deadline. Otherwise, a successful payment triggers a full refund. |
 
-- Repeating a request with the same idempotency key does not create a duplicate booking or payment.
-- A confirmed decline allows another payment attempt while the hold is active.
-  A timeout leaves the outcome unknown and blocks a new attempt.
-- Saved work resumes after service outages or restarts using the same operation IDs.
-  Delayed results cannot overwrite newer work or take another customer's seats.
-- Recovery that exhausts its retry budget is flagged for operator attention.
-  See the [recovery instructions](../scripts/README.md#inspect-and-resume-recovery).
+## Cancellation and refunds
 
-## Booking history
+| Step | What happens |
+| --- | --- |
+| Cancel | Before event start, the owner can cancel the whole booking for a full refund. |
+| Release | Booking saves cancellation, releases all seats and queues the refund in one transaction. The seats can be sold again immediately. |
+| Refund | The existing booking and payment workers complete the refund asynchronously. Cancellation stays final while the refund is pending. |
+| Retain history | The original purchase keeps its seats and saved prices, alongside cancellation and refund progress. |
 
-Customers can view only their own confirmed bookings. Purchase prices stay fixed;
-seat labels and event details reflect the current catalog. History is paginated,
-with the newest confirmations first.
+## Recovery
 
-See the [API](api.md) for endpoints and the [README](../README.md#architecture) for architecture.
+Workers periodically check their databases for saved work. Transactions commit
+before calls to other services, keeping inventory locks short. Retries reuse the
+same operation identities, and status checks recover lost responses or restarts.
+Stale results cannot overwrite newer work or release another customer's seats.
+
+Booking decisions, worker progress and payment results are tracked separately.
+A cancelled booking stays `CANCELLED` while its refund moves from `PENDING` to
+`REFUNDED`. Exhausted recovery is flagged for operator attention; it never appears
+as a completed refund.
+
+Customers can view only their own purchase history. Prices stay fixed; event
+details and seat labels reflect the current catalog. See the [API](api.md) for
+contracts and the [README](../README.md#architecture) for architecture.

@@ -141,7 +141,8 @@ class CheckoutRepository {
                                         r.getObject("refund_command_id", UUID.class),
                                         r.getObject("refund_id", UUID.class),
                                         r.getObject("phase_started_at", OffsetDateTime.class).toInstant(),
-                                        r.getInt("poll_count")))
+                                        r.getInt("poll_count"),
+                                        r.getLong("generation")))
                 .optional();
     }
 
@@ -174,6 +175,9 @@ class CheckoutRepository {
     }
 
     private String status(Row row, Request request, HoldResponse hold, UUID booking) {
+        if (row.resolution().equals("CANCELLED")) {
+            return "CANCELLED";
+        }
         if (booking != null) {
             return "CONFIRMED";
         }
@@ -246,7 +250,8 @@ class CheckoutRepository {
     }
 
     void refund(UUID request) {
-        jdbc.sql("UPDATE booking.payment_request SET refund_command_id=COALESCE(refund_command_id,:key) WHERE id=:id")
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET generation=generation+1,action_required=FALSE,payment_attention=FALSE,last_error=NULL,refund_command_id=COALESCE(refund_command_id,:key) WHERE id=:id")
                 .param("key", UUID.randomUUID())
                 .param("id", request)
                 .update();
@@ -312,7 +317,8 @@ class CheckoutRepository {
             UUID refundCommand,
             UUID refund,
             Instant phaseStarted,
-            int polls) {
+            int polls,
+            long generation) {
         CheckoutResponse.PaymentRequest view() {
             return new CheckoutResponse.PaymentRequest(
                     id, previous, payment, phase, status, version, observedAt, attention || paymentAttention, refund);

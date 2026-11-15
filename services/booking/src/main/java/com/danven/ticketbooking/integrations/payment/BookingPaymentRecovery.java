@@ -53,7 +53,7 @@ public class BookingPaymentRecovery {
             /* Preserve uncertainty and the same command ID. */
         }
         checkouts.apply(
-                id,
+                work,
                 observation == null ? null : observation.result(),
                 observation != null && observation.deadlineRejected());
         if (checkouts.work(id).attention()) {

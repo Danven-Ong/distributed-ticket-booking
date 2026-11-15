@@ -31,16 +31,8 @@ Limit: 1–100 (default 20). Offset: 0–10000 (default 0). Seats show layout, n
 | --- | --- |
 | `/events/{id}/availability` | `{occurrenceId, startsAt, asOf, seats: [{id, status}]}` |
 
-Status is `AVAILABLE`, `HELD` or `BOOKED`, ordered by seat label then ID as in the
-layout endpoint. `asOf` is the database statement time used for every hold-expiry
-comparison. Released holds and holds expiring at or before `asOf` are available;
-confirmed bookings remain booked. Includes seats without inventory rows.
-
-Returns 200 with empty `seats` for an empty layout, 404 for a missing performance
-and 400 for a malformed UUID. Responses use `Cache-Control: no-store`; no owner,
-hold or booking identities are exposed. Availability is advisory: a later hold
-can return 409 after another customer claims a seat. Started performances remain
-readable; `AVAILABLE` describes occupancy, while hold creation rejects started events.
+Status: `AVAILABLE`, `HELD` or `BOOKED`, ordered by label/ID; `asOf` is the
+snapshot time. Returns empty `seats` for an empty layout. `Cache-Control: no-store`.
 
 ## Holds
 
@@ -48,7 +40,7 @@ readable; `AVAILABLE` describes occupancy, while hold creation rejects started e
 | --- | --- |
 | POST `/holds` | `{occurrenceId, seatIds}` plus `Idempotency-Key`; 201 new, 200 replay, with Location |
 | GET `/holds/{id}` | Owned hold, including terminal holds |
-| DELETE `/holds/{id}` | 204; repeat/expired release is harmless; confirmed hold returns 409 |
+| DELETE `/holds/{id}` | 204; repeat/expired release is harmless; confirmed/cancelled purchase hold returns 409 |
 
 Supply 1–6 distinct seats from one performance.
 
@@ -65,15 +57,28 @@ Supply 1–6 distinct seats from one performance.
 
 | GET path | Result |
 | --- | --- |
-| `/bookings/{id}` | Owner-only confirmed purchase |
-| `/bookings?limit=20&cursor=...` | `{items, nextCursor}`; confirmed purchases only |
+| `/bookings/{id}` | Owner-only purchase, including cancelled bookings |
+| `/bookings?limit=20&cursor=...` | `{items, nextCursor}`; confirmed and cancelled purchases |
 
 Limit: 1–100 (default 20). Pass `nextCursor` unchanged; null means the end.
+
+Status: `CONFIRMED` or `CANCELLED`; `cancellation` is null until cancelled.
+Hold and checkout GET also report `CANCELLED` after cancellation.
+
+## Customer cancellation
+
+| Method and path | Body and result |
+| --- | --- |
+| POST `/bookings/{id}/cancellation` | No body; `Idempotency-Key` required; 202 new, 200 existing; Location is booking GET |
+
+Owned confirmed bookings before event start; cutoff returns 409, successful repeats
+remain valid. Refund: `PENDING` or `REFUNDED`; 202 means accepted, not refunded.
 
 ## Keys and errors
 
 `Idempotency-Key`: 1–128 ASCII letters, digits or `. _ : -`.
-Reuse the same key and body when retrying a request.
+Keys are account-scoped and bound to the request; changed binding returns 409.
+Reuse the same key and body when retrying.
 
 Customer API errors use Problem Details JSON.
 

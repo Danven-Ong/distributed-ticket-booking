@@ -188,7 +188,9 @@ public class PaymentService {
         var group = group(work.client(), work.payment().checkoutId(), true);
         UUID id = work.payment().paymentId();
         var current = view(work.client(), id);
-        if (!id.equals(group.current())
+        if (!current.status().equals(work.payment().status())
+                || current.version() != work.payment().version()
+                || !id.equals(group.current())
                 || current.actionRequired()
                 || !Set.of("PENDING", "REFUND_PENDING").contains(current.status())) {
             return;
