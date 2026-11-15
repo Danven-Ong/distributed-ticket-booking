@@ -2,6 +2,12 @@
 
 ## Booking flow
 
+Customers can read public seat availability before selecting seats. One database
+snapshot reports available, held and booked seats, treating expired/released holds
+as available. This is advisory: another customer may claim a seat before the hold
+request, which then returns 409. The read takes no inventory row locks and does
+not reserve seats or expose customer identities.
+
 1. **Hold seats.** A customer reserves 1–6 seats together for up to five minutes,
    capped at event start. PostgreSQL prevents competing customers from claiming
    the same seats; either the whole selection succeeds or none of it does.

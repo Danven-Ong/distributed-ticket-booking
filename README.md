@@ -27,6 +27,8 @@ payment and a provider simulator run as separate services with their own databas
 
 ## Implemented capabilities
 
+- **Live seat availability:** Public, advisory seat states evaluated with database-time
+  hold expiry; transactional allocation remains authoritative.
 - **Concurrency-safe reservations:** Atomic holds for 1–6 seats, using PostgreSQL
   row-level locks and constraints to prevent double booking across application instances.
 - **Idempotent checkout:** Durable request keys make retries safe after lost responses.
@@ -41,7 +43,7 @@ payment and a provider simulator run as separate services with their own databas
 - **Concurrency and failure testing:** Integration tests cover allocation races,
   duplicate requests, timeouts, lost responses, restarts, refunds and database upgrades.
 
-Customer cancellation, live seat availability, a browser client, Kafka/outbox and
+Customer cancellation, a browser client, Kafka/outbox and
 cloud deployment remain future work. Payments are simulated; no real charges are made.
 
 ## Architecture

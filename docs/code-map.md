@@ -7,7 +7,7 @@ Each service has its own build, Dockerfile, configuration and migrations.
 | [services/booking](../services/booking) | Customer API, sessions, inventory and bookings |
 | ↳ [auth](../services/booking/src/main/java/com/danven/ticketbooking/auth) | Login, CSRF and account identity |
 | ↳ [catalog](../services/booking/src/main/java/com/danven/ticketbooking/catalog) | Events and seat definitions |
-| ↳ [booking](../services/booking/src/main/java/com/danven/ticketbooking/booking) | Holds, checkout, confirmation and history |
+| ↳ [booking](../services/booking/src/main/java/com/danven/ticketbooking/booking) | Live availability, holds, checkout, confirmation and history |
 | ↳ [integrations/payment](../services/booking/src/main/java/com/danven/ticketbooking/integrations/payment) | Payment HTTP client and recovery worker |
 | [services/payment](../services/payment) | Financial attempts, provider integration and refunds |
 | [services/payment-simulator](../services/payment-simulator) | Simulated provider and payment ledger |

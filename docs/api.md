@@ -12,7 +12,7 @@ amounts are SGD cents. See [workflow](workflow.md) for lifecycle and recovery ru
 | GET `/auth/me` | `{id, username}` or 401 |
 | POST `/auth/logout` | 204; invalidate current session and expire cookie |
 
-Catalog reads are public. Other customer routes need the `SESSION` cookie.
+Catalog and seat-availability reads are public. Other customer routes need the `SESSION` cookie.
 POST/DELETE requests also need CSRF; fetch a fresh token after login/logout.
 
 ## Catalog
@@ -24,6 +24,23 @@ POST/DELETE requests also need CSRF; fetch a fresh token after login/logout.
 | `/events/{id}/seats` | Array of `{id, label, priceMinor}` |
 
 Limit: 1–100 (default 20). Offset: 0–10000 (default 0). Seats show layout, not availability.
+
+## Seat availability
+
+| GET path | Result |
+| --- | --- |
+| `/events/{id}/availability` | `{occurrenceId, startsAt, asOf, seats: [{id, status}]}` |
+
+Status is `AVAILABLE`, `HELD` or `BOOKED`, ordered by seat label then ID as in the
+layout endpoint. `asOf` is the database statement time used for every hold-expiry
+comparison. Released holds and holds expiring at or before `asOf` are available;
+confirmed bookings remain booked. Includes seats without inventory rows.
+
+Returns 200 with empty `seats` for an empty layout, 404 for a missing performance
+and 400 for a malformed UUID. Responses use `Cache-Control: no-store`; no owner,
+hold or booking identities are exposed. Availability is advisory: a later hold
+can return 409 after another customer claims a seat. Started performances remain
+readable; `AVAILABLE` describes occupancy, while hold creation rejects started events.
 
 ## Holds
 
