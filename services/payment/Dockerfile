@@ -7,7 +7,7 @@ RUN chmod +x mvnw && ./mvnw -B -ntp dependency:go-offline
 COPY services/payment/src/ src/
 RUN ./mvnw -B -ntp -DskipTests package
 FROM eclipse-temurin:25-jre-noble
-RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends curl \
+RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends curl apt libapt-pkg6.0t64 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 app && useradd --uid 10001 --gid app --no-create-home app
 WORKDIR /app

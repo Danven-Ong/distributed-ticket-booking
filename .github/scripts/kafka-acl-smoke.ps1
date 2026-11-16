@@ -1,0 +1,33 @@
+param([Parameter(Mandatory)][string]$ComposeProject)
+$ErrorActionPreference='Stop'
+# The probe runs inside the disposable broker. Credentials stay in its /tmp, never in command arguments/log output.
+$probe=@'
+set -euo pipefail
+umask 077
+for user in booking inventory; do
+ if [ "$user" = booking ]; then password="$KAFKA_BOOKING_PASSWORD"; forbidden=inventory.catalog-results.v1
+ else password="$KAFKA_INVENTORY_PASSWORD"; forbidden=catalog.publications.v1; fi
+ cat > /tmp/acl-probe.properties <<EOF
+bootstrap.servers=localhost:9092
+security.protocol=SASL_PLAINTEXT
+sasl.mechanism=PLAIN
+sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username="$user" password="$password";
+request.timeout.ms=3000
+delivery.timeout.ms=6000
+EOF
+ set +e
+ /opt/kafka/bin/kafka-producer-perf-test.sh --topic "$forbidden" --num-records 1 --record-size 1 --throughput -1 --producer.config /tmp/acl-probe.properties > /tmp/acl-probe.log 2>&1
+ set -e
+ grep -q 'TopicAuthorizationException' /tmp/acl-probe.log || { echo "Expected topic denial for $user" >&2; exit 1; }
+ # CLI tools may print authorization failure while returning zero; the explicit denial above is authoritative.
+ echo "Verified forbidden-topic write denied for $user"
+ set +e
+ /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --command-config /tmp/acl-probe.properties --group forbidden-group --describe > /tmp/acl-group.log 2>&1
+ set -e
+ grep -q 'GroupAuthorizationException' /tmp/acl-group.log || { echo "Expected group denial for $user" >&2; exit 1; }
+ echo "Verified unrelated-group access denied for $user"
+done
+rm -f /tmp/acl-probe.properties /tmp/acl-probe.log /tmp/acl-group.log
+'@
+$probe | docker compose -p $ComposeProject exec -T kafka /bin/bash
+if($LASTEXITCODE -ne 0) { throw 'Kafka ACL negative check failed' }

@@ -1,0 +1,36 @@
+{
+  "messageId": "10000000-0000-0000-0000-000000000001",
+  "operationId": "10000000-0000-0000-0000-000000000001",
+  "type": "CatalogPublished",
+  "schemaVersion": 1,
+  "producer": "booking",
+  "aggregateType": "occurrence",
+  "aggregateId": "00000000-0000-0000-0000-000000000001",
+  "sequence": 1,
+  "correlationId": "10000000-0000-0000-0000-000000000001",
+  "causationId": "10000000-0000-0000-0000-000000000001",
+  "occurredAt": "2026-11-16T00:00:00Z",
+  "payload": {
+    "catalogVersion": 1,
+    "contentHash": "22cc1e347b49c833046d59e23a4e3fa4ed872fec91b13e05f03ba77a97c02b34",
+    "catalog": {
+      "occurrenceId": "00000000-0000-0000-0000-000000000001",
+      "version": 1,
+      "title": "Example concert",
+      "venue": "Example hall",
+      "startsAt": "2029-01-01T00:00:00Z",
+      "currency": "SGD",
+      "maximumSeats": 6,
+      "holdSeconds": 300,
+      "seats": [
+        {
+          "id": "20000000-0000-0000-0000-000000000001",
+          "label": "A1",
+          "priceMinor": 10000
+        }
+      ]
+    },
+    "outcome": null,
+    "reason": null
+  }
+}

@@ -11,9 +11,16 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
+      POSTGRES_PASSWORD: ci-smoke-test-only
       PAYMENT_DB_PASSWORD: ci-payment-database-only
+      INVENTORY_DB_PASSWORD: ci-inventory-database-only
+      INVENTORY_READ_TOKEN: ci-inventory-read-only
+      CATALOG_OPERATOR_TOKEN: ci-catalog-operator-only
+      KAFKA_ADMIN_PASSWORD: ci-kafka-admin-password
+      KAFKA_BOOKING_PASSWORD: ci-kafka-booking-password
+      KAFKA_INVENTORY_PASSWORD: ci-kafka-inventory-password
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
     steps:
       - uses: actions/checkout@v4
@@ -52,6 +59,15 @@ jobs:
       - name: Checkout container smoke
         shell: pwsh
         run: ./.github/scripts/checkout-smoke.ps1
+      - name: Catalog publication container smoke
+        shell: pwsh
+        run: ./.github/scripts/catalog-smoke.ps1
+      - name: Kafka topic and group isolation
+        shell: pwsh
+        run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
+      - name: Scan dependencies and stack images
+        shell: pwsh
+        run: ./scripts/security-scan.ps1 -ComposeProject distributed-ticket-booking
       - name: Capture container logs
         if: failure()
         run: docker compose --profile app logs --no-color
@@ -70,3 +86,4 @@ jobs:
             services/*/target/surefire-reports/
             services/*/target/failsafe-reports/
             .cache/service-tests/
+            .cache/security/*.json

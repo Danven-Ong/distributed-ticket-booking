@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Catalog publication/readiness envelope v1",
+  "type": "object",
+  "required": [
+    "messageId",
+    "operationId",
+    "type",
+    "schemaVersion",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "sequence",
+    "correlationId",
+    "causationId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "operationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": {
+      "enum": [
+        "CatalogPublished",
+        "CatalogInstallationResult"
+      ]
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "producer": {
+      "enum": [
+        "booking",
+        "inventory"
+      ]
+    },
+    "aggregateType": {
+      "const": "occurrence"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "catalogVersion",
+        "contentHash"
+      ],
+      "properties": {
+        "catalogVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "catalog": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/catalog"
+            }
+          ]
+        },
+        "outcome": {
+          "enum": [
+            null,
+            "ACCEPTED",
+            "REJECTED"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "catalog": {
+      "type": "object",
+      "required": [
+        "occurrenceId",
+        "version",
+        "title",
+        "venue",
+        "startsAt",
+        "currency",
+        "maximumSeats",
+        "holdSeconds",
+        "seats"
+      ],
+      "properties": {
+        "occurrenceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "startsAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "currency": {
+          "const": "SGD"
+        },
+        "maximumSeats": {
+          "const": 6
+        },
+        "holdSeconds": {
+          "const": 300
+        },
+        "seats": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "priceMinor"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20
+              },
+              "priceMinor": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9223372036854775807
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "CatalogPublished"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "producer": {
+            "const": "booking"
+          },
+          "payload": {
+            "required": [
+              "catalog"
+            ],
+            "properties": {
+              "catalog": {
+                "$ref": "#/$defs/catalog"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "CatalogInstallationResult"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "producer": {
+            "const": "inventory"
+          },
+          "payload": {
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "ACCEPTED",
+                  "REJECTED"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

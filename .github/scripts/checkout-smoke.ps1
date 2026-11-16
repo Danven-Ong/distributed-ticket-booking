@@ -1,6 +1,7 @@
 param(
     [int]$SeatOffset = 0,
-    [string]$ApiBase = 'http://localhost:8080/api/v1'
+    [string]$ApiBase = 'http://localhost:8080/api/v1',
+    [guid]$OccurrenceId = '00000000-0000-0000-0000-000000000001'
 )
 $ErrorActionPreference = 'Stop'
 $api = $ApiBase.TrimEnd('/')
@@ -10,7 +11,7 @@ Invoke-RestMethod "$api/auth/login" -Method Post -WebSession $browser `
     -Body @{ username = 'alice'; password = 'demo-password' } | Out-Null
 $csrf = Invoke-RestMethod "$api/auth/csrf" -WebSession $browser
 $headers = @{ $csrf.headerName = $csrf.token; 'Idempotency-Key' = [guid]::NewGuid().ToString() }
-$eventId = '00000000-0000-0000-0000-000000000001'
+$eventId = $OccurrenceId.ToString()
 $seats = Invoke-RestMethod "$api/events/$eventId/seats"
 $hold = Invoke-RestMethod "$api/holds" -Method Post -WebSession $browser -Headers $headers `
     -ContentType 'application/json' -Body (@{ occurrenceId = $eventId; seatIds = @($seats[$SeatOffset].id, $seats[$SeatOffset + 1].id) } | ConvertTo-Json)

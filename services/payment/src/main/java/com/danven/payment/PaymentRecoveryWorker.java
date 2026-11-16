@@ -12,12 +12,12 @@ import java.io.IOException;
 /** Provider reconciliation survives payment-service restarts; it never reaches into booking. */
 @Component
 @ConditionalOnProperty(name = "payment.worker.enabled", havingValue = "true", matchIfMissing = true)
-class FinancialRecovery {
-    private static final Logger log = LoggerFactory.getLogger(FinancialRecovery.class);
+class PaymentRecoveryWorker {
+    private static final Logger log = LoggerFactory.getLogger(PaymentRecoveryWorker.class);
     private final PaymentService payments;
     private final ProviderClient provider;
 
-    FinancialRecovery(PaymentService payments, ProviderClient provider) {
+    PaymentRecoveryWorker(PaymentService payments, ProviderClient provider) {
         this.payments = payments;
         this.provider = provider;
     }

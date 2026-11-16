@@ -11,6 +11,7 @@
     <modules>
         <module>services/payment-simulator</module>
         <module>services/payment</module>
+        <module>services/inventory</module>
         <module>services/booking</module>
     </modules>
 </project>

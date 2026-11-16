@@ -13,10 +13,10 @@ import java.security.MessageDigest;
 
 /** One configured booking integration principal; customer cookies never authenticate internal APIs. */
 @Component
-class ServiceAuthentication extends OncePerRequestFilter {
+class ServiceAuthenticationFilter extends OncePerRequestFilter {
     private final byte[] expected;
 
-    ServiceAuthentication(@Value("${payment.booking-token}") String token) {
+    ServiceAuthenticationFilter(@Value("${payment.booking-token}") String token) {
         if (token.isBlank()) {
             throw new IllegalArgumentException("Booking service token required");
         }

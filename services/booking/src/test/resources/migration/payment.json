@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "kind": "payment",
+  "tables": {
+    "payment.checkout": [
+      {
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000041",
+        "amount_minor": 10000,
+        "currency": "SGD",
+        "hold_deadline": "2029-01-01T00:00:00Z",
+        "current_payment_id": "00000000-0000-0000-0000-000000000051"
+      },
+      {
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000042",
+        "amount_minor": 10000,
+        "currency": "SGD",
+        "hold_deadline": "2029-01-01T00:00:00Z",
+        "current_payment_id": "00000000-0000-0000-0000-000000000052"
+      },
+      {
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000043",
+        "amount_minor": 10000,
+        "currency": "SGD",
+        "hold_deadline": "2029-01-01T00:00:00Z",
+        "current_payment_id": "00000000-0000-0000-0000-000000000053"
+      }
+    ],
+    "payment.attempt": [
+      {
+        "id": "00000000-0000-0000-0000-000000000051",
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000041",
+        "previous_payment_id": null,
+        "status": "REFUNDED",
+        "version": 3,
+        "action_required": false
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000052",
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000042",
+        "previous_payment_id": null,
+        "status": "SUCCEEDED",
+        "version": 1,
+        "action_required": false
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000053",
+        "client_id": "booking",
+        "checkout_id": "00000000-0000-0000-0000-000000000043",
+        "previous_payment_id": null,
+        "status": "PENDING",
+        "version": 1,
+        "action_required": false
+      }
+    ],
+    "payment.command": [
+      {
+        "client_id": "booking",
+        "operation": "ATTEMPT",
+        "request_key": "00000000-0000-0000-0000-000000000071",
+        "binding": "preserved-binding-1",
+        "payment_id": "00000000-0000-0000-0000-000000000051"
+      },
+      {
+        "client_id": "booking",
+        "operation": "ATTEMPT",
+        "request_key": "00000000-0000-0000-0000-000000000072",
+        "binding": "preserved-binding-2",
+        "payment_id": "00000000-0000-0000-0000-000000000052"
+      },
+      {
+        "client_id": "booking",
+        "operation": "ATTEMPT",
+        "request_key": "00000000-0000-0000-0000-000000000073",
+        "binding": "preserved-binding-3",
+        "payment_id": "00000000-0000-0000-0000-000000000053"
+      },
+      {
+        "client_id": "booking",
+        "operation": "REFUND",
+        "request_key": "00000000-0000-0000-0000-000000000081",
+        "binding": "00000000-0000-0000-0000-000000000041:00000000-0000-0000-0000-000000000051",
+        "payment_id": "00000000-0000-0000-0000-000000000051"
+      }
+    ],
+    "payment.refund": [
+      {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "payment_id": "00000000-0000-0000-0000-000000000051",
+        "created_at": "2026-11-16T00:03:01Z"
+      }
+    ]
+  }
+}

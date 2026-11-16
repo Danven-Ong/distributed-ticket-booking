@@ -1,6 +1,10 @@
 spring:
   application:
     name: ticket-booking
+  task:
+    scheduling:
+      pool:
+        size: 2
   session:
     timeout: 30m
     jdbc:
@@ -54,3 +58,14 @@ payment:
   token: ${BOOKING_PAYMENT_TOKEN:booking-payment-local}
   recovery-budget: PT2M
   poll-delay-ms: 500
+catalog:
+  operator-token: ${CATALOG_OPERATOR_TOKEN:}
+messaging:
+  enabled: ${MESSAGING_ENABLED:false}
+  bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
+  username: booking
+  password: ${KAFKA_BOOKING_PASSWORD:}
+  security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
+  group: booking-catalog-v1
+  input-topic: inventory.catalog-results.v1
+  expected-producer: inventory
