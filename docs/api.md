@@ -1,7 +1,7 @@
 # API
 
 Customer base: `http://localhost:8080/api/v1`. IDs are UUIDs; timestamps are UTC;
-amounts are SGD cents. See [workflow](workflow.md) for lifecycle and recovery rules.
+amounts are SGD cents. See [system design](SYSTEM_DESIGN.md) for lifecycle and recovery rules.
 
 ## Authentication
 
@@ -102,6 +102,20 @@ Base: `http://localhost:8082/internal/v1`. Requires bearer `BOOKING_PAYMENT_TOKE
 | GET `/payments/{id}` | Current or historical financial state |
 | POST `/payments/{id}/refunds` | `{checkoutId}`; key = durable booking refund command; 202 new full refund, 200 existing |
 | GET `/payments/{id}/refund` | Full-refund state; 404 without refund record |
+
+## Internal Catalog APIs
+
+These endpoints use bearer credentials rather than customer sessions.
+
+| Service and credential | Method and path | Contract |
+| --- | --- | --- |
+| Booking, `CATALOG_OPERATOR_TOKEN` | POST `/internal/v1/catalog/publications/{id}` | 202 saved publication or replay, with a stable status Location |
+| Booking, `CATALOG_OPERATOR_TOKEN` | GET `/internal/v1/catalog/publications/{id}` | Version/hash, `PUBLISHING`/`INVENTORY_READY`/`REJECTED`, optional reason and readiness observation time |
+| Inventory, `INVENTORY_READ_TOKEN` | GET `/internal/v1/catalog/{id}` | Installed version/hash and installation timestamp; 404 if absent |
+
+Publication freezes the current Catalog definitions. Inventory readiness acknowledges
+installation; enforcing readiness on live allocation remains outside this stage.
+See [system design](SYSTEM_DESIGN.md#transactional-outbox-and-consumer-idempotency) for delivery and repair behavior.
 
 ## Provider simulator
 
