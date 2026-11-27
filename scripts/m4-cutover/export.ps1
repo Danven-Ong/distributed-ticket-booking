@@ -12,7 +12,7 @@ $OutputEncoding=[Text.UTF8Encoding]::new($false)
 New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 function Export-Store($Container,$Database,$User,$Kind,$Tables) {
     $parts=@($Tables | ForEach-Object { "'$_',COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM $_ r),'[]'::jsonb)" })
-    $sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SELECT jsonb_build_object('schemaVersion',1,'kind','$Kind','exportedAt',clock_timestamp(),'tables',jsonb_build_object($($parts -join ','))); COMMIT;"
+    $sql="BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL TIME ZONE 'UTC'; SELECT jsonb_build_object('schemaVersion',1,'kind','$Kind','exportedAt',clock_timestamp(),'tables',jsonb_build_object($($parts -join ','))); COMMIT;"
     $lines=@($sql | docker exec -i $Container psql -X -qAt -v ON_ERROR_STOP=1 -U $User -d $Database)
     if($LASTEXITCODE -ne 0) { throw "$Kind read-only export failed" }
     $document=($lines -join "`n").Trim()
@@ -24,7 +24,7 @@ function Export-Store($Container,$Database,$User,$Kind,$Tables) {
 }
 # No accounts, session cookies, password hashes or database credentials are exported.
 Export-Store $BookingContainer $BookingDatabase $BookingUser booking @(
-    'catalog.event_occurrence','catalog.seat','booking.hold','booking.hold_seat','booking.seat_inventory',
+    'catalog.event_occurrence','catalog.seat','catalog.publication','booking.hold','booking.hold_seat','booking.seat_inventory',
     'booking.checkout','booking.checkout_seat','booking.checkout_request','booking.payment_request',
     'booking.confirmed_booking','booking.booked_seat','booking.cancellation','booking.cancellation_request')
 Export-Store $PaymentContainer $PaymentDatabase $PaymentUser payment @(

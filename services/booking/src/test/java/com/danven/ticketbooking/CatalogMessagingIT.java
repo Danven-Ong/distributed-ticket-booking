@@ -65,6 +65,8 @@ class CatalogMessagingIT {
                             List.of(
                                     new NewTopic("catalog.publications.v1", 3, (short) 1),
                                     new NewTopic("inventory.catalog-results.v1", 3, (short) 1),
+                                    new NewTopic("inventory.commands.v1", 3, (short) 1),
+                                    new NewTopic("inventory.results.v1", 3, (short) 1),
                                     new NewTopic("messaging.quarantine.v1", 3, (short) 1)))
                     .all()
                     .get(15, TimeUnit.SECONDS);
@@ -104,13 +106,15 @@ class CatalogMessagingIT {
     @Autowired ObjectMapper json;
     @Autowired CatalogService publications;
     @Autowired MessagingService messages;
-    @Autowired KafkaTransport transport;
+    @Autowired org.springframework.kafka.config.KafkaListenerEndpointRegistry listeners;
+    @Autowired OutboxRelayWorker relay;
     @Autowired TransactionTemplate tx;
     @LocalServerPort int port;
 
     @AfterAll
     void stop() {
-        transport.close();
+        listeners.stop();
+        relay.close();
         ServiceProcesses.stop(inventory);
         inventoryDb.stop();
         kafka.stop();

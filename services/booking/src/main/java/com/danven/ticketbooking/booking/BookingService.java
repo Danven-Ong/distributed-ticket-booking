@@ -33,7 +33,7 @@ class BookingService {
                 row.checkoutId(),
                 row.holdId(),
                 row.confirmedAt(),
-                row.cancellation() == null ? "CONFIRMED" : "CANCELLED",
+                status(row.cancellation()),
                 row.event(),
                 row.amountMinor(),
                 row.currency(),
@@ -66,7 +66,7 @@ class BookingService {
                                         new BookingResponse.Summary(
                                                 row.id(),
                                                 row.confirmedAt(),
-                                                row.cancellation() == null ? "CONFIRMED" : "CANCELLED",
+                                                status(row.cancellation()),
                                                 row.event(),
                                                 row.amountMinor(),
                                                 row.currency(),
@@ -75,6 +75,16 @@ class BookingService {
                         .toList();
         var last = selected.getLast();
         return new BookingResponse.Page(items, more ? new Cursor(last.confirmedAt(), last.id()).encode() : null);
+    }
+
+    private static String status(CancellationResponse cancellation) {
+        if (cancellation == null || cancellation.status().equals("REJECTED")) {
+            return "CONFIRMED";
+        }
+        if (cancellation.status().equals("CANCELLED")) {
+            return "CANCELLED";
+        }
+        return "CANCELLING";
     }
 
     /** Versioned opaque bookmark, never an authorization credential or a database snapshot. */

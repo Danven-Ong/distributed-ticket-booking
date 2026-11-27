@@ -22,11 +22,12 @@ class BookingRepository {
             SELECT b.id, b.checkout_id, b.hold_id, b.confirmed_at,
                    c.amount_minor, c.currency, e.id AS event_id, e.title, e.venue, e.starts_at,
                    x.id AS cancellation_id, x.cancelled_at, r.observed_status, r.observed_at,
-                   r.action_required, r.payment_attention
+                   r.action_required, r.payment_attention, io.id AS inventory_operation_id,io.outcome AS inventory_outcome,io.reason AS inventory_reason
             FROM booking.confirmed_booking b
             JOIN booking.checkout c ON c.id = b.checkout_id
             JOIN catalog.event_occurrence e ON e.id = b.occurrence_id
             LEFT JOIN booking.cancellation x ON x.booking_id=b.id
+ LEFT JOIN booking.inventory_operation io ON io.booking_id=b.id AND io.kind='CancelAllocation'
             LEFT JOIN booking.payment_request r ON r.id=c.current_request_id
             WHERE c.owner_id = :owner
             """;
@@ -115,7 +116,23 @@ class BookingRepository {
     private CancellationResponse cancellation(ResultSet r) throws SQLException {
         UUID id = r.getObject("cancellation_id", UUID.class);
         if (id == null) {
-            return null;
+            UUID operation = r.getObject("inventory_operation_id", UUID.class);
+            if (operation == null) {
+                return null;
+            }
+            String outcome = r.getString("inventory_outcome");
+            return new CancellationResponse(
+                    operation,
+                    r.getObject("id", UUID.class),
+                    null,
+                    outcome.equals("PENDING") ? "CANCELLING" : outcome,
+                    new CancellationResponse.Refund(
+                            "NOT_REQUESTED",
+                            r.getLong("amount_minor"),
+                            r.getString("currency"),
+                            null,
+                            outcome.equals("ACTION_REQUIRED")),
+                    r.getString("inventory_reason"));
         }
         var observed = r.getObject("observed_at", OffsetDateTime.class);
         return new CancellationResponse(

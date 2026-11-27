@@ -47,12 +47,12 @@ public final class MessageContracts {
      *
      * @param messageId identity of this message
      * @param operationId stable requested business action
-     * @param type CatalogPublished or CatalogInstallationResult
+     * @param type versioned Catalog or allocation command/result name
      * @param schemaVersion supported major wire version, currently one
      * @param producer expected topic writer; topic ACLs establish trust
-     * @param aggregateType occurrence in this stage
-     * @param aggregateId occurrence identity and Kafka routing key
-     * @param sequence contiguous positive sequence in this producer's occurrence stream
+     * @param aggregateType occurrence, hold or checkout stream
+     * @param aggregateId domain stream identity and Kafka routing key
+     * @param sequence contiguous positive source sequence within the scoped stream
      * @param correlationId original publication operation
      * @param causationId immediately preceding message, or self for the initial publication
      * @param occurredAt source database creation/decision time
@@ -78,8 +78,86 @@ public final class MessageContracts {
      * @param catalog full snapshot for publication; null for a result
      * @param outcome null for publication; ACCEPTED or REJECTED for a result
      * @param reason stable rejection code, or null on success
+     * @param allocation allocation binding for workflow messages; omitted from Catalog messages
      */
-    public record Payload(long catalogVersion, String contentHash, Catalog catalog, String outcome, String reason) {}
+    public record Payload(
+            long catalogVersion,
+            String contentHash,
+            Catalog catalog,
+            String outcome,
+            String reason,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                    Allocation allocation) {
+        public Payload(long catalogVersion, String contentHash, Catalog catalog, String outcome, String reason) {
+            this(catalogVersion, contentHash, catalog, outcome, reason, null);
+        }
+    }
+
+    /**
+     * Immutable allocation command/result binding; retries preserve all original fields.
+     *
+     * @param ownerId principal authenticated by Booking
+     * @param occurrenceId installed performance
+     * @param holdId globally stable hold/request identity
+     * @param checkoutId purchase stream, null for hold work
+     * @param bookingId prospective or original booking, null for hold work
+     * @param paymentId succeeded financial identity, null for hold work
+     * @param seatIds immutable requested membership, one to six distinct seats
+     * @param requestedAt original Booking database time, never refreshed by retry
+     * @param deadline original Inventory hold deadline, null before allocation
+     * @param targetOperationId original operation for status queries, otherwise null
+     * @param hold authoritative observation in results, otherwise null
+     * @param decidedAt Inventory database decision time, null in commands
+     */
+    public record Allocation(
+            UUID ownerId,
+            UUID occurrenceId,
+            UUID holdId,
+            UUID checkoutId,
+            UUID bookingId,
+            UUID paymentId,
+            List<UUID> seatIds,
+            Instant requestedAt,
+            Instant deadline,
+            UUID targetOperationId,
+            HoldView hold,
+            Instant decidedAt) {}
+
+    /**
+     * Authoritative observation; later expiry/release may change lifecycle without changing purchase terms.
+     *
+     * @param id original hold identity
+     * @param ownerId trusted owning account
+     * @param occurrenceId performance containing the seats
+     * @param seatIds immutable membership
+     * @param status ACTIVE, EXPIRED, RELEASED, CONFIRMED or CANCELLED
+     * @param createdAt Inventory allocation time after locks
+     * @param expiresAt exclusive, immutable deadline
+     * @param catalogVersion installed publication version
+     * @param contentHash installed snapshot SHA-256
+     * @param prices frozen seat prices in SGD cents
+     * @param asOf Inventory database observation time
+     */
+    public record HoldView(
+            UUID id,
+            UUID ownerId,
+            UUID occurrenceId,
+            List<UUID> seatIds,
+            String status,
+            Instant createdAt,
+            Instant expiresAt,
+            long catalogVersion,
+            String contentHash,
+            List<Price> prices,
+            Instant asOf) {}
+
+    /**
+     * Frozen purchase price.
+     *
+     * @param seatId immutable occurrence-scoped seat identity
+     * @param priceMinor nonnegative SGD cents
+     */
+    public record Price(UUID seatId, long priceMinor) {}
 
     /**
      * @param value exact canonical UTF-8 text

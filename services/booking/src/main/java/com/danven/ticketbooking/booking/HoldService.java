@@ -1,112 +1,246 @@
 package com.danven.ticketbooking.booking;
 
+import static com.danven.ticketbooking.messaging.MessageContracts.*;
+
+import com.danven.ticketbooking.integrations.inventory.InventoryServiceClient;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
-import java.time.Duration;
-import java.util.Comparator;
-import java.util.UUID;
-import java.util.stream.Collectors;
+import java.util.*;
 
-/** Short PostgreSQL transactions; no network calls, JVM locks or hidden allocation retries. */
+/** Customer intent acceptance is local; only Inventory can reserve seats or report a live lifecycle. */
 @Service
 class HoldService {
-    private final HoldRepository repository;
+    private final HoldRepository holds;
+    private final InventoryWorkflowRepository operations;
+    private final InventoryWorkflowService workflows;
+    private final InventoryServiceClient inventory;
+    private final TransactionTemplate tx;
 
-    HoldService(HoldRepository repository) {
-        this.repository = repository;
+    HoldService(
+            HoldRepository holds,
+            InventoryWorkflowRepository operations,
+            InventoryWorkflowService workflows,
+            InventoryServiceClient inventory,
+            TransactionTemplate tx) {
+        this.holds = holds;
+        this.operations = operations;
+        this.workflows = workflows;
+        this.inventory = inventory;
+        this.tx = new TransactionTemplate(tx.getTransactionManager());
+        this.tx.setTimeout(10);
     }
 
     /**
-     * Claims a durable owner/key and allocates every seat in the same transaction.
+     * Saves original intent and command atomically; no allocation is performed here.
      *
-     * @param owner trusted account ID
-     * @param key stable retry identity, retained with the hold without automatic pruning
-     * @param request validated bounded membership
-     * @return new allocation or original hold with its current lifecycle state
-     * @throws ResponseStatusException on invalid input, missing inventory or a business conflict
+     * @param owner authenticated account
+     * @param key stable account-scoped request key
+     * @param request bounded occurrence/seat request
+     * @return original or newly accepted request; PENDING owns no seats
+     * @throws ResponseStatusException for invalid input, binding conflict or absent readiness
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
     public Creation create(UUID owner, String key, CreateHoldRequest request) {
-        if (key == null || !key.matches("[A-Za-z0-9._:-]{1,128}")) {
-            throw error(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
-        }
+        validate(key);
         if (request.seatIds().stream().distinct().count() != request.seatIds().size()) {
             throw error(HttpStatus.BAD_REQUEST, "Seat IDs must be distinct");
         }
         var seats = request.seatIds().stream().sorted(Comparator.comparing(UUID::toString)).toList();
-        String binding = seats.stream().map(UUID::toString).collect(Collectors.joining(","));
-        repository.limitWaits();
-        var known = repository.findKey(owner, key);
-        if (known.isPresent()) {
-            return replay(owner, request.occurrenceId(), binding, known.get());
+        var id =
+                tx.execute(
+                        s -> {
+                            holds.limitWaits();
+                            operations.lockOwner(owner);
+                            var known = operations.key(owner, "CreateHold", key);
+                            if (known.isPresent()) {
+                                var c = known.orElseThrow().command();
+                                if (!c.occurrenceId().equals(request.occurrenceId()) || !c.seatIds().equals(seats)) {
+                                    throw error(HttpStatus.CONFLICT, "Idempotency-Key is bound to another request");
+                                }
+                                return c.holdId();
+                            }
+                            var old = holds.findKey(owner, key);
+                            if (old.isPresent()) {
+                                var h = old.orElseThrow();
+                                if (!h.occurrence().equals(request.occurrenceId())
+                                        || !h.seats()
+                                                .equals(
+                                                        seats.stream()
+                                                                .map(UUID::toString)
+                                                                .collect(java.util.stream.Collectors.joining(",")))) {
+                                    throw error(HttpStatus.CONFLICT, "Idempotency-Key is bound to another request");
+                                }
+                                return h.id();
+                            }
+                            var publication = operations.publication(request.occurrenceId());
+                            if (publication == null && holds.eventStart(request.occurrenceId()).isEmpty()) {
+                                throw error(HttpStatus.NOT_FOUND, "Event occurrence not found");
+                            }
+                            if (publication == null || !publication.status().equals("INVENTORY_READY")) {
+                                throw error(HttpStatus.CONFLICT, "Inventory is not ready for this occurrence");
+                            }
+                            var hold = UUID.randomUUID();
+                            var a =
+                                    new Allocation(
+                                            owner,
+                                            request.occurrenceId(),
+                                            hold,
+                                            null,
+                                            null,
+                                            null,
+                                            seats,
+                                            operations.now(),
+                                            null,
+                                            null,
+                                            null,
+                                            null);
+                            return workflows.start(
+                                    "CreateHold", key, "hold", hold, publication.version(), publication.hash(), a);
+                        });
+        var op = operations.get(id, false);
+        if (op.isPresent() && !op.orElseThrow().outcome().equals("ACCEPTED")) {
+            var o = op.orElseThrow();
+            var c = o.command();
+            return new Creation(
+                    new HoldResponse(
+                            id,
+                            c.occurrenceId(),
+                            c.seatIds(),
+                            o.outcome(),
+                            c.requestedAt(),
+                            null,
+                            o.outcome(),
+                            o.reason(),
+                            null,
+                            null),
+                    true);
         }
-        var start =
-                repository
-                        .eventStart(request.occurrenceId())
-                        .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "Event occurrence not found"));
-        UUID id = UUID.randomUUID();
-        if (!repository.claim(id, owner, request.occurrenceId(), key, binding)) {
-            return replay(owner, request.occurrenceId(), binding, repository.findKey(owner, key).orElseThrow());
-        }
-        repository.initializeInventory(request.occurrenceId(), seats);
-        var inventory = repository.lockSeats(request.occurrenceId(), seats);
-        if (inventory.size() != seats.size()) {
-            throw error(HttpStatus.NOT_FOUND, "Seat not found in event occurrence");
-        }
-        var now = repository.now(); // Transaction-start time is stale after a lock wait.
-        if (!start.isAfter(now)) {
-            throw error(HttpStatus.CONFLICT, "Event occurrence has started");
-        }
-        if (repository.occupied(request.occurrenceId(), seats, now)) {
-            throw error(HttpStatus.CONFLICT, "One or more seats are already held");
-        }
-        var expiry = now.plus(Duration.ofMinutes(5));
-        if (expiry.isAfter(start)) {
-            expiry = start;
-        }
-        repository.allocate(id, request.occurrenceId(), seats, now, expiry);
-        return new Creation(get(owner, id), true);
+        return new Creation(get(owner, id), false);
     }
 
     /**
-     * @param owner trusted owner identity
-     * @param id stable hold identity
-     * @return owned hold, with expiry computed by PostgreSQL
-     * @throws ResponseStatusException 404 without disclosing another owner's hold
+     * Reads local operation state or an authoritative live lifecycle outside database locks.
+     *
+     * @param owner authenticated account
+     * @param id original hold/request identity
+     * @return owner-only state; pending/rejected reads survive Inventory downtime
+     * @throws ResponseStatusException 404 for another owner/missing request, 503 for unavailable live observation
      */
-    @Transactional(readOnly = true, timeout = 10)
     public HoldResponse get(UUID owner, UUID id) {
-        return repository.find(owner, id, false).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "Hold not found"));
+        var op = operations.get(id, false).filter(o -> o.owner().equals(owner));
+        if (op.isPresent() && !op.orElseThrow().outcome().equals("ACCEPTED")) {
+            var o = op.orElseThrow();
+            var c = o.command();
+            return new HoldResponse(
+                    id,
+                    c.occurrenceId(),
+                    c.seatIds(),
+                    o.outcome(),
+                    c.requestedAt(),
+                    null,
+                    o.outcome(),
+                    o.reason(),
+                    null,
+                    null);
+        }
+        if (holds.find(owner, id, false).isEmpty()) {
+            throw error(HttpStatus.NOT_FOUND, "Hold not found");
+        }
+        var view = response(inventory.hold(owner, id));
+        var release = operations.key(owner, "ReleaseHold", id.toString());
+        if (release.isEmpty()) {
+            return view;
+        }
+        var r = release.orElseThrow();
+        return new HoldResponse(
+                view.id(),
+                view.occurrenceId(),
+                view.seatIds(),
+                view.status(),
+                view.createdAt(),
+                view.expiresAt(),
+                view.creationStatus(),
+                r.reason(),
+                view.asOf(),
+                r.outcome());
     }
 
     /**
-     * @param owner trusted owner identity
-     * @param id stable hold identity
-     * @throws ResponseStatusException 404 without disclosing another owner's hold
+     * Saves release intent and outgoing command; a replay reuses the original operation.
+     *
+     * @param owner authenticated account
+     * @param id original hold identity
+     * @return durable release progress and stable operation ID
+     * @throws ResponseStatusException 404 for missing/foreign hold, 503 for unavailable first live read
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
-    public void release(UUID owner, UUID id) {
-        repository.limitWaits();
-        var hold = repository.find(owner, id, true).orElseThrow(() -> error(HttpStatus.NOT_FOUND, "Hold not found"));
-        if (java.util.Set.of("CONFIRMED", "CANCELLED").contains(hold.status())) {
-            throw error(HttpStatus.CONFLICT, "Hold has become a purchase and cannot be released");
+    public ReleaseOperationResponse release(UUID owner, UUID id) {
+        if (operations.key(owner, "ReleaseHold", id.toString()).isPresent()) {
+            return releaseStatus(owner, id);
         }
-        repository.release(hold);
+        var h = inventory.hold(owner, id);
+        var outcome =
+                tx.execute(
+                        s -> {
+                            holds.limitWaits();
+                            operations.lockOwner(owner);
+                            var known = operations.key(owner, "ReleaseHold", id.toString());
+                            if (known.isPresent()) {
+                                return known.orElseThrow().outcome();
+                            }
+                            var a =
+                                    new Allocation(
+                                            owner,
+                                            h.occurrenceId(),
+                                            id,
+                                            null,
+                                            null,
+                                            null,
+                                            h.seatIds(),
+                                            operations.now(),
+                                            h.expiresAt(),
+                                            null,
+                                            null,
+                                            null);
+                            workflows.start(
+                                    "ReleaseHold", id.toString(), "hold", id, h.catalogVersion(), h.contentHash(), a);
+                            return "PENDING";
+                        });
+        return releaseStatus(owner, id);
+    }
+
+    public ReleaseOperationResponse releaseStatus(UUID owner, UUID id) {
+        var op =
+                operations
+                        .key(owner, "ReleaseHold", id.toString())
+                        .orElseThrow(() -> error(HttpStatus.NOT_FOUND, "Release operation not found"));
+        return new ReleaseOperationResponse(op.id(), id, op.outcome(), op.reason());
+    }
+
+    static HoldResponse response(HoldView h) {
+        return new HoldResponse(
+                h.id(),
+                h.occurrenceId(),
+                h.seatIds(),
+                h.status(),
+                h.createdAt(),
+                h.expiresAt(),
+                "ACCEPTED",
+                null,
+                h.asOf(),
+                null);
+    }
+
+    static void validate(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._:-]{1,128}")) {
+            throw error(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
+        }
     }
 
     private static ResponseStatusException error(HttpStatus status, String detail) {
         return new ResponseStatusException(status, detail);
-    }
-
-    private Creation replay(UUID owner, UUID occurrence, String binding, HoldRepository.Existing existing) {
-        if (!existing.occurrence().equals(occurrence) || !existing.seats().equals(binding)) {
-            throw error(HttpStatus.CONFLICT, "Idempotency-Key is bound to another request");
-        }
-        return new Creation(get(owner, existing.id()), false);
     }
 
     record Creation(HoldResponse hold, boolean created) {}

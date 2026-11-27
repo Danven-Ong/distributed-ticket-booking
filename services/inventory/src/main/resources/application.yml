@@ -42,10 +42,11 @@ inventory:
   read-token: ${INVENTORY_READ_TOKEN}
 messaging:
   enabled: ${MESSAGING_ENABLED:false}
+  relay-max-records: 16
+  relay-budget: PT0.25S
   bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
   username: inventory
   password: ${KAFKA_INVENTORY_PASSWORD:}
   security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
   group: inventory-catalog-v1
-  input-topic: catalog.publications.v1
-  expected-producer: booking
+  input-topic: catalog.publications.v1,inventory.commands.v1

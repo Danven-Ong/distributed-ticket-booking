@@ -18,8 +18,14 @@ public class CatalogService implements MessageHandler {
     private final CatalogRepository repository;
     private final ObjectMapper json;
     private final MessagingService messages;
+    private final com.danven.inventory.allocation.HoldRepository holds;
 
-    public CatalogService(CatalogRepository repository, ObjectMapper json, MessagingService messages) {
+    public CatalogService(
+            CatalogRepository repository,
+            ObjectMapper json,
+            MessagingService messages,
+            com.danven.inventory.allocation.HoldRepository holds) {
+        this.holds = holds;
         this.repository = repository;
         this.json = json;
         this.messages = messages;
@@ -51,7 +57,9 @@ public class CatalogService implements MessageHandler {
      */
     @Override
     public void apply(Message message) {
-        if (!"CatalogPublished".equals(message.type())) throw new Invalid("Unsupported publication type");
+        if (!"CatalogPublished".equals(message.type())) {
+            throw new Invalid("Unsupported publication type");
+        }
         var p = message.payload();
         var c = p.catalog();
         if (c == null
@@ -69,7 +77,9 @@ public class CatalogService implements MessageHandler {
                 || c.holdSeconds() != 300
                 || c.seats() == null
                 || c.seats().isEmpty()
-                || c.seats().size() > 100000) throw new Invalid("Invalid catalog snapshot");
+                || c.seats().size() > 100000) {
+            throw new Invalid("Invalid catalog snapshot");
+        }
         UUID previous = null;
         var labels = new HashSet<String>();
         for (var seat : c.seats()) {
@@ -80,22 +90,32 @@ public class CatalogService implements MessageHandler {
                     || seat.label().length() > 20
                     || seat.priceMinor() < 0
                     || !labels.add(seat.label())
-                    || (previous != null && previous.toString().compareTo(seat.id().toString()) >= 0))
+                    || (previous != null && previous.toString().compareTo(seat.id().toString()) >= 0)) {
                 throw new Invalid("Invalid or unsorted catalog seats");
+            }
             previous = seat.id();
         }
         String snapshot = json.writeValueAsString(c);
-        if (!hash(snapshot).equals(p.contentHash())) throw new Invalid("Catalog hash mismatch");
+        if (!hash(snapshot).equals(p.contentHash())) {
+            throw new Invalid("Catalog hash mismatch");
+        }
         repository.lockOccurrence(message.aggregateId());
         var installed = repository.find(message.aggregateId(), true);
         String reason = null;
         if (installed.isPresent()) {
             var current = installed.orElseThrow();
-            if (current.version() > c.version()) reason = "STALE_VERSION";
-            else if (current.version() == c.version() && !current.contentHash().equals(p.contentHash()))
+            if (holds.hasHolds(c.occurrenceId()) && !current.contentHash().equals(p.contentHash())) {
+                reason = "FROZEN_CATALOG";
+            } else if (current.version() > c.version()) {
+                reason = "STALE_VERSION";
+            } else if (current.version() == c.version() && !current.contentHash().equals(p.contentHash())) {
                 reason = "VERSION_HASH_CONFLICT";
+            }
         }
-        if (reason == null) repository.install(c.occurrenceId(), c.version(), p.contentHash(), snapshot);
+        if (reason == null) {
+            repository.install(c.occurrenceId(), c.version(), p.contentHash(), snapshot);
+            holds.initialize(c);
+        }
         var now = repository.now();
         messages.enqueue(
                 new Message(

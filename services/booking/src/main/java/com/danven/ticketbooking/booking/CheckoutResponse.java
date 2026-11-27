@@ -13,7 +13,11 @@ public record CheckoutResponse(
         String status,
         UUID bookingId,
         PaymentRequest paymentRequest,
-        List<Price> seats) {
+        List<Price> seats,
+        InventoryOperation inventoryOperation) {
+    /** Durable Inventory coordination, separate from the financial observation. */
+    public record InventoryOperation(UUID id, String kind, String status, String reason) {}
+
     /** id is the booking command, paymentId belongs to payment and is unknown until handoff resolves. */
     public record PaymentRequest(
             UUID id,

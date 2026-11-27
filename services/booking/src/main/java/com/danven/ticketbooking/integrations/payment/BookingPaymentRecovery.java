@@ -40,7 +40,7 @@ public class BookingPaymentRecovery {
      */
     public void process(UUID id) {
         var work = checkouts.work(id);
-        if (work.attention() || work.phase().equals("DONE")) {
+        if (work.attention() || Set.of("DONE", "INVENTORY").contains(work.phase())) {
             return;
         }
         PaymentServiceClient.Observation observation = null;

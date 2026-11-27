@@ -29,6 +29,9 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Verify with PostgreSQL integration tests
         run: |
           chmod +x mvnw
@@ -56,12 +59,16 @@ jobs:
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
           curl --fail http://localhost:8081/health
           curl --fail http://localhost:8082/actuator/health/readiness
-      - name: Checkout container smoke
+      - name: Activate fresh Inventory allocator
         shell: pwsh
-        run: ./.github/scripts/checkout-smoke.ps1
+        run: |
+          ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer (docker compose ps -q postgres) -InventoryContainer (docker compose ps -q inventory-db)
       - name: Catalog publication container smoke
         shell: pwsh
         run: ./.github/scripts/catalog-smoke.ps1
+      - name: Checkout container smoke
+        shell: pwsh
+        run: ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking

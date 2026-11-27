@@ -35,6 +35,31 @@ public class MessagingRepository {
                 body);
     }
 
+    /** Queues a scoped stream within the business transaction. */
+    public void enqueueWorkflow(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
+        db.update(
+                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES (?,?,?,?,?,?)",
+                id,
+                stream,
+                aggregate,
+                sequence,
+                topic,
+                body);
+    }
+
+    /** Allocates a contiguous sequence under a transaction-scoped row lock. */
+    public long nextSequence(String stream, UUID aggregate) {
+        return db.queryForObject(
+                """
+                INSERT INTO messaging.outgoing_sequence(stream_type,aggregate_id,sequence) VALUES (?,?,1)
+                ON CONFLICT(stream_type,aggregate_id) DO UPDATE SET sequence=messaging.outgoing_sequence.sequence+1
+                RETURNING sequence
+                """,
+                Long.class,
+                stream,
+                aggregate);
+    }
+
     /**
      * @param lease new fencing identity allocated by the service
      * @return earliest eligible message with a 30-second lease, or null; caller owns the claim transaction
@@ -43,15 +68,15 @@ public class MessagingRepository {
         var rows =
                 db.query(
                         """
-                WITH candidate AS (
-                  SELECT o.id FROM messaging.outbox o
-                  WHERE o.published_at IS NULL AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
-                    AND NOT EXISTS(SELECT 1 FROM messaging.outbox p WHERE p.aggregate_id=o.aggregate_id
-                                   AND p.sequence<o.sequence AND p.published_at IS NULL)
-                  ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
-                ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
-                FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
-                """,
+                        WITH candidate AS (
+                          SELECT o.id FROM messaging.outbox o
+                          WHERE o.published_at IS NULL AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
+                            AND NOT EXISTS(SELECT 1 FROM messaging.outbox p WHERE p.stream_type=o.stream_type AND p.aggregate_id=o.aggregate_id
+                                           AND p.sequence<o.sequence AND p.published_at IS NULL)
+                          ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+                        ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
+                        FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
+                        """,
                         (r, n) ->
                                 new OutboxDelivery(
                                         r.getObject(1, UUID.class),
@@ -68,7 +93,8 @@ public class MessagingRepository {
      */
     public void published(OutboxDelivery work) {
         db.update(
-                "UPDATE messaging.outbox SET published_at=clock_timestamp(),lease_id=NULL,lease_until=NULL WHERE id=? AND lease_id=?",
+                "UPDATE messaging.outbox SET published_at=clock_timestamp(),lease_id=NULL,lease_until=NULL WHERE id=?"
+                    + " AND lease_id=?",
                 work.id(),
                 work.lease());
     }
@@ -78,9 +104,24 @@ public class MessagingRepository {
      */
     public void failed(OutboxDelivery work) {
         db.update(
-                "UPDATE messaging.outbox SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=? AND lease_id=?",
+                "UPDATE messaging.outbox SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=? AND"
+                    + " lease_id=?",
                 work.id(),
                 work.lease());
+    }
+
+    /**
+     * @return bounded diagnostic query: pending count, oldest pending age in seconds and retained quarantine count
+     */
+    public java.util.Map<String, Object> diagnostics() {
+        return db.queryForMap(
+                """
+                SELECT count(*) FILTER (WHERE published_at IS NULL) AS pending_count,
+                  COALESCE(EXTRACT(EPOCH FROM clock_timestamp()-min(created_at)
+                    FILTER (WHERE published_at IS NULL)),0) AS oldest_age_seconds,
+                  (SELECT count(*) FROM messaging.quarantine) AS quarantine_count
+                FROM messaging.outbox
+                """);
     }
 
     /**
@@ -148,7 +189,8 @@ public class MessagingRepository {
      */
     public int insertQuarantine(String topic, int partition, long offset, byte[] raw, String reason) {
         return db.update(
-                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,raw_body,reason) VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING",
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,raw_body,reason) VALUES (?,?,?,?,?) ON"
+                    + " CONFLICT DO NOTHING",
                 topic,
                 partition,
                 offset,
@@ -162,7 +204,8 @@ public class MessagingRepository {
      */
     public void insertDiagnostic(UUID id, String body) {
         db.update(
-                "INSERT INTO messaging.outbox(id,aggregate_id,sequence,topic,body) VALUES (?,?,1,'messaging.quarantine.v1',?)",
+                "INSERT INTO messaging.outbox(id,aggregate_id,sequence,topic,body) VALUES"
+                    + " (?,?,1,'messaging.quarantine.v1',?)",
                 id,
                 id,
                 body);

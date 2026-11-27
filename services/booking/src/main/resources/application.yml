@@ -62,10 +62,15 @@ catalog:
   operator-token: ${CATALOG_OPERATOR_TOKEN:}
 messaging:
   enabled: ${MESSAGING_ENABLED:false}
+  relay-max-records: 16
+  relay-budget: PT0.25S
   bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
   username: booking
   password: ${KAFKA_BOOKING_PASSWORD:}
   security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
   group: booking-catalog-v1
-  input-topic: inventory.catalog-results.v1
-  expected-producer: inventory
+  input-topic: inventory.catalog-results.v1,inventory.results.v1
+
+inventory:
+  url: ${INVENTORY_URL:http://localhost:8083}
+  read-token: ${INVENTORY_READ_TOKEN:}

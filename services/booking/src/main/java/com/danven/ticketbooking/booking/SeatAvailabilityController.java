@@ -12,9 +12,9 @@ import java.util.UUID;
 /** Public, advisory read. Only the hold transaction can allocate a seat. */
 @RestController
 class SeatAvailabilityController {
-    private final SeatAvailabilityRepository availability;
+    private final SeatAvailabilityService availability;
 
-    SeatAvailabilityController(SeatAvailabilityRepository availability) {
+    SeatAvailabilityController(SeatAvailabilityService availability) {
         this.availability = availability;
     }
 

@@ -42,6 +42,39 @@ public class MessagingService {
         return message.messageId();
     }
 
+    /** Saves an allocation message atomically with the caller's business changes. */
+    public UUID workflow(
+            String type,
+            UUID operation,
+            String stream,
+            UUID aggregate,
+            UUID correlation,
+            UUID cause,
+            long version,
+            String hash,
+            String outcome,
+            String reason,
+            Allocation allocation) {
+        UUID id = UUID.randomUUID();
+        Message message =
+                new Message(
+                        id,
+                        operation,
+                        type,
+                        1,
+                        "inventory",
+                        stream,
+                        aggregate,
+                        repository.nextSequence(stream, aggregate),
+                        correlation,
+                        cause,
+                        allocation.decidedAt() == null ? allocation.requestedAt() : allocation.decidedAt(),
+                        new Payload(version, hash, null, outcome, reason, allocation));
+        repository.enqueueWorkflow(
+                id, stream, aggregate, message.sequence(), "inventory.results.v1", json.writeValueAsString(message));
+        return id;
+    }
+
     /**
      * @return one earliest-per-aggregate message under a 30-second expiring, fenced lease, or null
      */
@@ -74,6 +107,21 @@ public class MessagingService {
      * @throws Gap missing predecessor
      */
     public void receive(byte[] raw, String key, String expectedProducer, Consumer<Message> effect) {
+        receive(raw, key, expectedProducer, null, effect);
+    }
+
+    /**
+     * Validates the topic contract before duplicate detection, then commits receipt/effect/outbox atomically.
+     *
+     * @param raw original bytes
+     * @param key routing UUID
+     * @param expectedProducer trusted producer for this service's incoming topics
+     * @param topic source topic, or null for direct transaction tests
+     * @param effect domain work in the same transaction
+     * @throws Invalid unsupported topic, type, producer or envelope
+     * @throws Gap missing predecessor; retry without advancing the source offset
+     */
+    public void receive(byte[] raw, String key, String expectedProducer, String topic, Consumer<Message> effect) {
         Message message;
         try {
             message = json.readValue(raw, Message.class);
@@ -81,23 +129,62 @@ public class MessagingService {
             throw new Invalid("Invalid message JSON");
         }
         validate(message, key, expectedProducer);
+        if (topic != null) {
+            validateTopic(message, topic);
+        }
         tx.executeWithoutResult(
                 s -> {
                     String hash = java.util.HexFormat.of().formatHex(digest(raw));
                     int inserted = repository.insertReceipt(message.messageId(), hash);
                     if (inserted == 0) {
                         String prior = repository.receiptHash(message.messageId());
-                        if (!hash.equals(prior)) throw new Invalid("Message identity reused with different bytes");
+                        if (!hash.equals(prior)) {
+                            throw new Invalid("Message identity reused with different bytes");
+                        }
                         return;
                     }
-                    repository.initializeStream(message.producer(), message.aggregateId());
-                    long prior = repository.lockStream(message.producer(), message.aggregateId());
-                    if (message.sequence() > prior + 1) throw new Gap();
-                    if (message.sequence() <= prior)
+                    String source =
+                            "occurrence".equals(message.aggregateType())
+                                    ? message.producer()
+                                    : message.producer() + ":" + message.aggregateType();
+                    repository.initializeStream(source, message.aggregateId());
+                    long prior = repository.lockStream(source, message.aggregateId());
+                    if (message.sequence() > prior + 1) {
+                        throw new Gap();
+                    }
+                    if (message.sequence() <= prior) {
                         throw new Invalid("Different message reuses an old stream sequence");
+                    }
                     effect.accept(message);
-                    repository.advanceStream(message.producer(), message.aggregateId(), message.sequence());
+                    repository.advanceStream(source, message.aggregateId(), message.sequence());
                 });
+    }
+
+    private void validateTopic(Message m, String topic) {
+        boolean allowed =
+                switch (topic) {
+                    case "catalog.publications.v1" ->
+                            "booking".equals(m.producer())
+                                    && "CatalogPublished".equals(m.type())
+                                    && "occurrence".equals(m.aggregateType());
+                    case "inventory.commands.v1" ->
+                            "booking".equals(m.producer())
+                                    && Set.of(
+                                                    "CreateHold",
+                                                    "ReleaseHold",
+                                                    "FinalizeAllocation",
+                                                    "CancelAllocation",
+                                                    "GetInventoryOperationStatus")
+                                            .contains(m.type())
+                                    && Set.of("hold", "checkout").contains(m.aggregateType());
+                    default -> false;
+                };
+        if (!allowed) {
+            throw new Invalid(
+                    "inventory.commands.v1".equals(topic)
+                            ? "Unsupported allocation command"
+                            : "Message not allowed on source topic");
+        }
     }
 
     private static byte[] digest(byte[] raw) {
@@ -114,7 +201,8 @@ public class MessagingService {
                 || m.operationId() == null
                 || m.schemaVersion() != 1
                 || !producer.equals(m.producer())
-                || !"occurrence".equals(m.aggregateType())
+                || m.aggregateType() == null
+                || !Set.of("occurrence", "hold", "checkout").contains(m.aggregateType())
                 || m.aggregateId() == null
                 || !m.aggregateId().toString().equals(key)
                 || m.sequence() < 1
@@ -125,8 +213,9 @@ public class MessagingService {
                 || m.type() == null
                 || m.payload().catalogVersion() < 1
                 || m.payload().contentHash() == null
-                || !m.payload().contentHash().matches("[a-f0-9]{64}"))
+                || !m.payload().contentHash().matches("[a-f0-9]{64}")) {
             throw new Invalid("Unsupported or invalid envelope");
+        }
     }
 
     /**

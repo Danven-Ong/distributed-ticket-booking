@@ -36,8 +36,12 @@ import javax.sql.DataSource;
 @ActiveProfiles("demo")
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "payment.worker.enabled=false")
+@org.springframework.test.annotation.DirtiesContext(
+        classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CheckoutIT {
+    static final InventoryFixture inventory = new InventoryFixture();
+    @Autowired com.danven.ticketbooking.catalog.CatalogService catalog;
     static final PostgreSQLContainer providerDb =
             new PostgreSQLContainer("postgres:18.6-alpine")
                     .withUsername("provider_test")
@@ -86,6 +90,7 @@ class CheckoutIT {
 
     @DynamicPropertySource
     static void services(DynamicPropertyRegistry properties) throws Exception {
+        inventory.start(properties);
         providerDb.start();
         paymentDb.start();
         providerPort = ServiceProcesses.port();
@@ -146,6 +151,8 @@ class CheckoutIT {
                                     "--spring.datasource.url=" + c.getMetaData().getURL(),
                                     "--spring.datasource.username=" + c.getMetaData().getUserName(),
                                     "--spring.datasource.password=test",
+                                    "--inventory.url=http://localhost:" + inventory.port,
+                                    "--inventory.read-token=read-fixture-token",
                                     "--payment.worker.enabled=false",
                                     "--payment.url=http://localhost:" + otherPaymentPort,
                                     "--payment.token=booking-secret");
@@ -155,6 +162,7 @@ class CheckoutIT {
 
     @AfterAll
     void stop() {
+        inventory.close();
         if (second != null) {
             second.close();
         }
@@ -186,9 +194,12 @@ class CheckoutIT {
             var c = tree(created);
             UUID checkout = id(c);
             assertThat(c.path("amountMinor").asLong()).isEqualTo(20000);
-            jdbc.update(
-                    "UPDATE catalog.seat SET price_minor=999 WHERE occurrence_id=(SELECT occurrence_id FROM booking.hold WHERE id=?)",
-                    hold);
+            assertThatThrownBy(
+                            () ->
+                                    jdbc.update(
+                                            "UPDATE catalog.seat SET price_minor=999 WHERE occurrence_id=(SELECT occurrence_id FROM booking.hold WHERE id=?)",
+                                            hold))
+                    .hasMessageContaining("immutable");
             var confirmed = awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(confirmed.path("amountMinor").asLong()).isEqualTo(20000);
             assertThat(confirmed.path("deadline")).isEqualTo(c.path("deadline"));
@@ -212,8 +223,14 @@ class CheckoutIT {
             assertThat(alice.create(hold, key).statusCode()).isEqualTo(200);
             assertThat(alice.create(hold(alice, 1), key).statusCode()).isEqualTo(409);
             expire(hold);
-            assertThat(rehold(bob, hold).statusCode()).isEqualTo(409);
-            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(409);
+            var rejected = rehold(bob, hold);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT outcome FROM booking.inventory_operation WHERE id=?",
+                                    String.class,
+                                    id(tree(rejected))))
+                    .isEqualTo("REJECTED");
+            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(202);
             assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT to_regclass('booking.payment_attempt') IS NULL", Boolean.class))
                     .isTrue();
@@ -346,7 +363,7 @@ class CheckoutIT {
             UUID checkout = id(c), request = requestId(c);
             var pending = pool.submit(() -> new BookingPaymentRecovery(service, slow).process(request));
             assertThat(committed.await(6, TimeUnit.SECONDS)).isTrue();
-            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(204);
+            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(202);
             pending.get(8, TimeUnit.SECONDS);
             assertThat(alice.get(checkout).path("paymentRequest").path("paymentId").isNull()).isTrue();
             assertThat(alice.retry(checkout, UUID.randomUUID(), key()).statusCode()).isEqualTo(409);
@@ -517,39 +534,38 @@ class CheckoutIT {
     void confirmationRechecksDatabaseTimeAfterInventoryWait() throws Exception {
         try (var alice = new Browser("alice", port)) {
             UUID hold = hold(alice, 1);
+            inventory.sql.update(
+                    "UPDATE inventory.hold SET expires_at=clock_timestamp()+interval '4 seconds' WHERE id=?", hold);
+            jdbc.update(
+                    "UPDATE booking.hold SET expires_at=? WHERE id=?",
+                    inventory.sql.queryForObject(
+                            "SELECT expires_at FROM inventory.hold WHERE id=?", java.time.OffsetDateTime.class, hold),
+                    hold);
             var c = tree(alice.create(hold, key()));
             UUID checkout = id(c), request = requestId(c);
             recovery.process(request);
             UUID payment = awaitAssigned(alice, checkout);
             awaitFinancial(payment, "SUCCEEDED");
-            var observed =
-                    json.readValue(
-                            internal(paymentPort, "GET", "/payments/" + payment, null, null, true).body(),
-                            PaymentObservation.class);
-            jdbc.update(
-                    "UPDATE booking.hold SET expires_at=clock_timestamp()+interval '700 milliseconds' WHERE id=?",
-                    hold);
-            try (var blocker = source.getConnection();
-                    var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try (var blocker = inventory.sql.getDataSource().getConnection();
+                    var statement =
+                            blocker.prepareStatement(
+                                    "SELECT seat_id FROM inventory.allocation WHERE hold_id=? FOR UPDATE")) {
                 blocker.setAutoCommit(false);
-                try (var statement =
-                        blocker.prepareStatement(
-                                "SELECT seat_id FROM booking.seat_inventory WHERE hold_id=? FOR UPDATE")) {
-                    statement.setObject(1, hold);
-                    statement.executeQuery().close();
-                }
-                var waiting = pool.submit(() -> service.apply(service.work(request), observed, false));
-                awaitCondition(
-                        () ->
-                                jdbc.queryForObject(
-                                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM booking.seat_inventory i%')",
-                                        Boolean.class));
-                while (jdbc.queryForObject(
-                        "SELECT expires_at>clock_timestamp() FROM booking.hold WHERE id=?", Boolean.class, hold)) {
-                    Thread.sleep(5);
+                statement.setObject(1, hold);
+                statement.executeQuery().close();
+                var observed =
+                        json.readValue(
+                                internal(paymentPort, "GET", "/payments/" + payment, null, null, true).body(),
+                                PaymentObservation.class);
+                service.apply(service.work(request), observed, false);
+                while (Boolean.TRUE.equals(
+                        inventory.sql.queryForObject(
+                                "SELECT expires_at>clock_timestamp() FROM inventory.hold WHERE id=?",
+                                Boolean.class,
+                                hold))) {
+                    Thread.sleep(20);
                 }
                 blocker.commit();
-                waiting.get(10, TimeUnit.SECONDS);
             }
             awaitCheckout(alice, checkout, "REFUNDED");
             assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isZero();
@@ -582,8 +598,14 @@ class CheckoutIT {
                                     }
                                     return 200;
                                 });
-                assertThat(outcomes.getFirst()).isIn(204, 409);
-                var terminal = awaitCheckout(alice, checkout, outcomes.getFirst() == 204 ? "REFUNDED" : "CONFIRMED");
+                assertThat(outcomes.getFirst()).isEqualTo(202);
+                awaitCondition(
+                        () -> {
+                            recovery.process(request);
+                            return Set.of("REFUNDED", "CONFIRMED")
+                                    .contains(alice.get(checkout).path("status").asText());
+                        });
+                var terminal = alice.get(checkout);
                 assertThat(
                                 financial.queryForObject(
                                         "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
@@ -600,12 +622,15 @@ class CheckoutIT {
     void definitiveUnacceptedDeadlineAndStaleVersionPreserveUnknownWorkRules() throws Exception {
         try (var alice = new Browser("alice", port)) {
             UUID hold = hold(alice, 1);
-            jdbc.update(
-                    "UPDATE booking.hold SET expires_at=clock_timestamp()+interval '250 milliseconds' WHERE id=?",
+            jdbc.update("UPDATE booking.hold SET expires_at=clock_timestamp()+interval '2 seconds' WHERE id=?", hold);
+            inventory.sql.update(
+                    "UPDATE inventory.hold SET expires_at=? WHERE id=?",
+                    jdbc.queryForObject(
+                            "SELECT expires_at FROM booking.hold WHERE id=?", java.time.OffsetDateTime.class, hold),
                     hold);
             var c = tree(alice.create(hold, key()));
             UUID checkout = id(c);
-            Thread.sleep(300);
+            Thread.sleep(2100);
             awaitCheckout(alice, checkout, "EXPIRED");
             assertThat(
                             financial.queryForObject(
@@ -713,6 +738,7 @@ class CheckoutIT {
                                                     true));
             assertThat(cancellations.stream().filter(r -> r.statusCode() == 202).count()).isEqualTo(1);
             assertThat(cancellations).allSatisfy(r -> assertThat(r.statusCode()).isIn(200, 202));
+            awaitCondition(() -> service.work(request).phase().equals("REFUND"));
             UUID command = service.work(request).refundCommand();
             var pending = pool.submit(() -> new BookingPaymentRecovery(service, slow).process(request));
             assertThat(committed.await(6, TimeUnit.SECONDS)).isTrue();
@@ -740,7 +766,8 @@ class CheckoutIT {
             awaitCondition(
                     () -> {
                         recovery.process(request);
-                        return "REFUNDED".equals(alice.get(checkout).path("paymentRequest").path("paymentStatus").asText());
+                        return "REFUNDED"
+                                .equals(alice.get(checkout).path("paymentRequest").path("paymentStatus").asText());
                     });
             awaitProvider(paymentId, "REFUNDED");
             service.apply(stale, null, true);
@@ -779,6 +806,7 @@ class CheckoutIT {
             String path = "/api/v1/bookings/" + confirmed.path("bookingId").asText() + "/cancellation";
             ServiceProcesses.stop(providerProcess);
             assertThat(alice.send("POST", path, null, key(), true).statusCode()).isEqualTo(202);
+            awaitCondition(() -> service.work(request).phase().equals("REFUND"));
             recovery.process(request);
             financial.update(
                     "UPDATE payment.attempt SET phase_started_at=clock_timestamp()-interval '3 minutes',next_poll_at=clock_timestamp() WHERE id=?",
@@ -976,25 +1004,50 @@ class CheckoutIT {
             ids.add(seat);
             jdbc.update("INSERT INTO catalog.seat VALUES (?,?,?,10000)", event, seat, "S" + i);
         }
+        catalog.publish(event);
+        awaitCondition(() -> catalog.status(event).status().equals("INVENTORY_READY"));
         var result = browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", ids), key(), true);
-        assertThat(result.statusCode()).isEqualTo(201);
-        return id(tree(result));
+        assertThat(result.statusCode()).isIn(200, 202);
+        UUID hold = id(tree(result));
+        awaitInventory(hold);
+        return hold;
     }
 
     private HttpResponse<String> rehold(Browser browser, UUID oldHold) throws Exception {
         UUID event = jdbc.queryForObject("SELECT occurrence_id FROM booking.hold WHERE id=?", UUID.class, oldHold);
         var seats = jdbc.queryForList("SELECT seat_id FROM booking.hold_seat WHERE hold_id=?", UUID.class, oldHold);
-        return browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", seats), key(), true);
+        var response =
+                browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", seats), key(), true);
+        awaitInventory(id(tree(response)));
+        return response;
+    }
+
+    private void awaitInventory(UUID hold) throws Exception {
+        awaitCondition(
+                () ->
+                        !jdbc.queryForObject(
+                                        "SELECT outcome FROM booking.inventory_operation WHERE id=?",
+                                        String.class,
+                                        hold)
+                                .equals("PENDING"));
     }
 
     private void expire(UUID hold) {
-        jdbc.update(
-                "UPDATE booking.hold SET created_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE id=?",
+        inventory.sql.update(
+                "UPDATE inventory.hold SET created_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE id=?",
                 hold);
     }
 
     private int count(String table, String column, UUID id) {
-        return jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE " + column + "=?", Integer.class, id);
+        return (table.equals("booking.seat_inventory") ? inventory.sql : jdbc)
+                .queryForObject(
+                        "SELECT count(*) FROM "
+                                + (table.equals("booking.seat_inventory") ? "inventory.allocation" : table)
+                                + " WHERE "
+                                + column
+                                + "=?",
+                        Integer.class,
+                        id);
     }
 
     private String key() {
