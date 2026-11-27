@@ -121,6 +121,8 @@ services:
       BOOKING_PAYMENT_TOKEN: ${BOOKING_PAYMENT_TOKEN:-booking-payment-local}
       PROVIDER_URL: http://simulator:8081
       PROVIDER_TOKEN: ${SIMULATOR_TOKEN:-local-simulator-only}
+      # Kafka financial ingress stays disabled until the stage C financial-driver cutover.
+      PAYMENT_MESSAGING_ENABLED: 'false'
     ports:
       - "127.0.0.1:${PAYMENT_PORT:-8082}:8082"
     depends_on:
@@ -167,6 +169,7 @@ services:
       KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD}
       KAFKA_BOOKING_PASSWORD: ${KAFKA_BOOKING_PASSWORD:?Set KAFKA_BOOKING_PASSWORD}
       KAFKA_INVENTORY_PASSWORD: ${KAFKA_INVENTORY_PASSWORD:?Set KAFKA_INVENTORY_PASSWORD}
+      KAFKA_PAYMENT_PASSWORD: ${KAFKA_PAYMENT_PASSWORD:?Set KAFKA_PAYMENT_PASSWORD}
     volumes:
       - kafka-data:/var/lib/kafka/data
       - ./ops/kafka/start.sh:/opt/bootstrap/start.sh:ro

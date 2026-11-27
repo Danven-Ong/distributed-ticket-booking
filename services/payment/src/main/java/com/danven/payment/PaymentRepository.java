@@ -225,7 +225,85 @@ class PaymentRepository {
                 .update();
     }
 
+    /** Serializes concurrent commands and status queries sharing one operation ID until the caller commits. */
+    void lockOperation(UUID operation) {
+        jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended(:id,0))")
+                .param("id", operation.toString())
+                .query()
+                .listOfRows();
+    }
+
+    Optional<Operation> operation(UUID id) {
+        return jdbc.sql(
+                        """
+                SELECT client_id,checkout_id,kind,binding,outcome,reason,payment_id
+                FROM payment.operation WHERE id=:id
+                """)
+                .param("id", id)
+                .query(
+                        (rs, row) ->
+                                new Operation(
+                                        rs.getString(1),
+                                        rs.getObject(2, UUID.class),
+                                        rs.getString(3),
+                                        rs.getString(4),
+                                        rs.getString(5),
+                                        rs.getString(6),
+                                        rs.getObject(7, UUID.class)))
+                .optional();
+    }
+
+    /** Durable immutable outcome; a trigger rejects later updates. */
+    void saveOperation(UUID id, Operation outcome) {
+        jdbc.sql(
+                        """
+                INSERT INTO payment.operation(id,client_id,checkout_id,kind,binding,outcome,reason,payment_id)
+                VALUES (:id,:client,:checkout,:kind,:binding,:outcome,:reason,:payment)
+                """)
+                .param("id", id)
+                .param("client", outcome.client())
+                .param("checkout", outcome.checkout())
+                .param("kind", outcome.kind())
+                .param("binding", outcome.binding())
+                .param("outcome", outcome.outcome())
+                .param("reason", outcome.reason())
+                .param("payment", outcome.payment())
+                .update();
+    }
+
+    /** Read-only lookup of an accepted command key, including work created through the HTTP adapter. */
+    Optional<Command> acceptedCommand(String client, String key) {
+        return jdbc.sql(
+                        """
+                SELECT operation,payment_id FROM payment.command
+                WHERE client_id=:client AND request_key=:key AND payment_id IS NOT NULL
+                ORDER BY operation LIMIT 1
+                """)
+                .param("client", client)
+                .param("key", key)
+                .query((rs, row) -> new Command(rs.getString(1), rs.getObject(2, UUID.class)))
+                .optional();
+    }
+
+    /** @return the diagnostic recorded when automatic recovery stopped, otherwise empty */
+    Optional<String> attentionReason(UUID payment) {
+        return jdbc.sql("SELECT last_error FROM payment.attempt WHERE id=:id AND action_required")
+                .param("id", payment)
+                .query(String.class)
+                .optional();
+    }
+
+    /** @param binding stored command binding, or the operation name for {@link #acceptedCommand} */
     record Command(String binding, UUID payment) {}
+
+    record Operation(
+            String client,
+            UUID checkout,
+            String kind,
+            String binding,
+            String outcome,
+            String reason,
+            UUID payment) {}
 
     record Group(long amount, String currency, Instant deadline, UUID current) {}
 

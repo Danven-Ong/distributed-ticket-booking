@@ -21,6 +21,7 @@ jobs:
       KAFKA_ADMIN_PASSWORD: ci-kafka-admin-password
       KAFKA_BOOKING_PASSWORD: ci-kafka-booking-password
       KAFKA_INVENTORY_PASSWORD: ci-kafka-inventory-password
+      KAFKA_PAYMENT_PASSWORD: ci-kafka-payment-password
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
     steps:
       - uses: actions/checkout@v4

@@ -5,8 +5,9 @@ sell the same seat twice, and purchases must complete or recover across crashes,
 retries and lost messages without losing financial identities.
 
 **Status:** Catalog publication, holds, allocation, finalization and cancellation
-run over Kafka between Booking and Inventory. Booking still calls Payment over HTTP;
-Payment messaging and Reporting, marked *(target)* below, are planned. The
+run over Kafka between Booking and Inventory. Booking still calls Payment over HTTP.
+Payment's Kafka participant is built and tested but disabled until the financial
+cutover; Booking's side of it and Reporting, marked *(target)* below, are planned. The
 [API reference](api.md) documents implemented endpoints.
 
 Non-goals: real charges, card storage or notifications; partial cancellation,
@@ -35,7 +36,7 @@ flowchart LR
 | --- | --- | --- |
 | Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
 | Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
-| Payment | Financial attempts, refunds and provider reconciliation | Kafka *(target)*; provider HTTP |
+| Payment | Financial attempts, refunds and provider reconciliation | Booking HTTP; Kafka (disabled until cutover); provider HTTP |
 | Reporting *(target)* | Independent, rebuildable business projections | Kafka business facts |
 | Provider simulator | Idempotent simulated charges and refunds | Authenticated HTTP |
 
@@ -261,7 +262,9 @@ start), and retries never extend it. Live reads return 503 while Inventory is do
 
 ### Checkout and finalization
 
-Payment messaging is *(target)*; today Booking drives Payment over HTTP.
+Payment accepts these commands over Kafka (disabled until cutover); today Booking
+drives Payment over HTTP. Acceptance saves work; capture arrives as a versioned
+`PaymentStateChanged`.
 
 ```mermaid
 sequenceDiagram
@@ -280,7 +283,7 @@ sequenceDiagram
     K->>B: Deliver acceptance (not capture)
     P->>S: Charge or query status (HTTP, stable financial ID)
     S-->>P: Authoritative financial outcome
-    P->>K: PaymentSucceeded
+    P->>K: PaymentStateChanged (SUCCEEDED)
     K->>B: Deliver financial success
     B->>K: FinalizeAllocation
     K->>I: Deliver finalization command
@@ -317,7 +320,8 @@ booking `CONFIRMED`; an unknown result stays `CANCELLING`.
 
 ### Refunds
 
-*(target)* messaging; refunds currently run over HTTP with the same identities.
+Payment's refund commands are built but disabled; refunds currently run over HTTP
+with the same identities. An owed refund is never rejected for the hold deadline.
 
 ```mermaid
 sequenceDiagram
@@ -331,7 +335,7 @@ sequenceDiagram
     P->>S: Refund or query status (HTTP, stable refund ID)
     S-->>P: Authoritative refund outcome
     P->>P: Commit refund outcome and result outbox
-    P->>K: Refund result
+    P->>K: PaymentStateChanged (REFUNDED)
     K->>B: Deliver refund result
     B->>B: Record refund progress
 ```
@@ -349,13 +353,18 @@ SHA-256 over canonical UTF-8 JSON.
 | Catalog publication / installation result | Booking ↔ Inventory | Occurrence ID |
 | Hold commands / results | Booking ↔ Inventory | Hold ID |
 | Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
-| Payment commands / results *(target)* | Booking ↔ Payment | Checkout ID |
+| Payment commands / results (Payment side built, disabled) | Booking ↔ Payment | Checkout ID |
 | Booking and financial facts *(target)* | Booking / Payment → Reporting | Checkout ID |
 
 Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
 correlation/causation and source time. Commands bind owner, terms and related
 identities; reusing an identity with changed terms is a conflict. Local Kafka has
 one broker and three partitions per topic.
+
+Payment saves an outcome for every financial command, including definitive
+rejections, so retries replay it, even after the hold deadline. It emits one
+`PaymentStateChanged` per stored version change, never for unchanged provider polls.
+`GetPaymentOperationStatus` is read-only; absent work is `UNKNOWN`, never a rejection.
 
 ## Reliability patterns
 
@@ -381,6 +390,8 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 ## Testing
 
 JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
-covering races, duplicates, outages, restarts and migrations.
+covering races, duplicates, outages, restarts and migrations. Each service owns its
+focused tests; cross-service scenarios still live in Booking's integration tests and
+are planned to move to a separate `system-tests` module.
 [CI](../.github/workflows/ci.yml) adds container smokes, Kafka ACL checks and
 dependency/image scans. See [verification](../README.md#verification).

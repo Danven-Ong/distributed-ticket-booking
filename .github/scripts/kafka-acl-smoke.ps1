@@ -4,9 +4,12 @@ $ErrorActionPreference='Stop'
 $probe=@'
 set -euo pipefail
 umask 077
-for user in booking inventory; do
- if [ "$user" = booking ]; then password="$KAFKA_BOOKING_PASSWORD"; forbidden=inventory.catalog-results.v1
- else password="$KAFKA_INVENTORY_PASSWORD"; forbidden=catalog.publications.v1; fi
+for user in booking inventory payment; do
+ case "$user" in
+  booking) password="$KAFKA_BOOKING_PASSWORD"; forbidden=inventory.catalog-results.v1; group=payment-workflows-v1 ;;
+  inventory) password="$KAFKA_INVENTORY_PASSWORD"; forbidden=catalog.publications.v1; group=forbidden-group ;;
+  payment) password="$KAFKA_PAYMENT_PASSWORD"; forbidden=payment.commands.v1; group=booking-payments-v1 ;;
+ esac
  cat > /tmp/acl-probe.properties <<EOF
 bootstrap.servers=localhost:9092
 security.protocol=SASL_PLAINTEXT
@@ -22,10 +25,10 @@ EOF
  # CLI tools may print authorization failure while returning zero; the explicit denial above is authoritative.
  echo "Verified forbidden-topic write denied for $user"
  set +e
- /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --command-config /tmp/acl-probe.properties --group forbidden-group --describe > /tmp/acl-group.log 2>&1
+ /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --command-config /tmp/acl-probe.properties --group "$group" --describe > /tmp/acl-group.log 2>&1
  set -e
  grep -q 'GroupAuthorizationException' /tmp/acl-group.log || { echo "Expected group denial for $user" >&2; exit 1; }
- echo "Verified unrelated-group access denied for $user"
+ echo "Verified group $group denied for $user"
 done
 rm -f /tmp/acl-probe.properties /tmp/acl-probe.log /tmp/acl-group.log
 '@

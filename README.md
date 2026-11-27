@@ -16,12 +16,13 @@ provider simulator run independently with their own databases.
   frozen snapshots, readiness, durable outboxes, deduplication and quarantine.
 
 Payments are simulated. Booking coordinates Inventory over Kafka and Payment over
-HTTP; Payment messaging, Reporting and cloud deployment are planned.
+HTTP. Payment's Kafka participant is built but disabled until the financial cutover;
+Booking's side of it, Reporting and cloud deployment are planned.
 
 ## Architecture
 
-Target architecture; each service owns its database. Payment messaging and
-Reporting are not built yet.
+Target architecture; each service owns its database. Booking-Payment messaging is
+not live yet and Reporting is not built.
 
 ```mermaid
 flowchart LR

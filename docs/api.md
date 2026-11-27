@@ -105,6 +105,9 @@ Bearer tokens, not customer sessions, authenticate these endpoints.
 | Payment :8082, `BOOKING_PAYMENT_TOKEN` | GET `/internal/v1/payments/{id}/refund` | Refund state; 404 without refund |
 
 Inventory mutations use [versioned Kafka contracts](../contracts/v1/allocation-message.schema.json).
+Payment also implements [Kafka financial contracts](../contracts/v1/payment-message.schema.json),
+disabled (`PAYMENT_MESSAGING_ENABLED=false`) until the financial cutover; the HTTP
+routes above remain the live path.
 
 ## Provider simulator
 

@@ -1,0 +1,36 @@
+{
+  "messageId": "00000000-0000-0000-0000-000000000602",
+  "operationId": "00000000-0000-0000-0000-000000000701",
+  "type": "PaymentStateChanged",
+  "schemaVersion": 1,
+  "producer": "payment",
+  "aggregateType": "checkout",
+  "aggregateId": "00000000-0000-0000-0000-000000000401",
+  "sequence": 2,
+  "correlationId": "00000000-0000-0000-0000-000000000701",
+  "causationId": "00000000-0000-0000-0000-000000000602",
+  "occurredAt": "2026-11-27T00:00:03Z",
+  "payload": {
+    "checkoutId": "00000000-0000-0000-0000-000000000401",
+    "purchase": null,
+    "paymentId": "00000000-0000-0000-0000-000000000701",
+    "targetOperationId": null,
+    "operationType": null,
+    "outcome": null,
+    "reason": null,
+    "payment": {
+      "paymentId": "00000000-0000-0000-0000-000000000701",
+      "checkoutId": "00000000-0000-0000-0000-000000000401",
+      "previousPaymentId": null,
+      "amountMinor": 12000,
+      "currency": "SGD",
+      "holdDeadline": "2026-11-27T00:05:00Z",
+      "status": "SUCCEEDED",
+      "version": 1,
+      "actionRequired": false,
+      "attentionReason": null,
+      "refundId": null
+    },
+    "decidedAt": "2026-11-27T00:00:03Z"
+  }
+}
