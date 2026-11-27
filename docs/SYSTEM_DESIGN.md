@@ -1,57 +1,19 @@
 # System design
 
-M4 target design, shown assuming migration is complete. Implementation is in
-progress: only Catalog publication/readiness currently uses Kafka; Booking still
-allocates seats and calls Payment over HTTP. Purchase message names below are
-proposed contracts. The [API reference](api.md) documents implemented endpoints.
+Customers choose specific seats for a performance. Competing requests must never
+sell the same seat twice, and purchases must complete or recover across crashes,
+retries and lost messages without losing financial identities.
 
-## Table of contents
+**Status:** Catalog publication, holds, allocation, finalization and cancellation
+run over Kafka between Booking and Inventory. Booking still calls Payment over HTTP;
+Payment messaging and Reporting, marked *(target)* below, are planned. The
+[API reference](api.md) documents implemented endpoints.
 
-1. [Project overview](#project-overview)
-2. [Goals and non-goals](#goals-and-non-goals)
-3. [Scope](#scope)
-4. [System architecture](#system-architecture)
-5. [Data ownership](#data-ownership)
-6. [Data models](#data-models)
-7. [Core flows](#core-flows)
-8. [Kafka contracts](#kafka-contracts)
-9. [Design patterns](#design-patterns)
-10. [API and local development](#api-and-local-development)
-11. [Testing and CI](#testing-and-ci)
-12. [Future work](#future-work)
+Non-goals: real charges, card storage or notifications; partial cancellation,
+transfer or dynamic pricing; editing published Catalog data; production HA on the
+local single-broker stack.
 
-## Project overview
-
-Customers choose specific seats for a performance. During a sale, competing requests
-must never sell the same seat twice. The system combines authoritative Inventory
-transactions with a durable Booking saga and independently recoverable payments.
-
-## Goals and non-goals
-
-### Goals
-
-- Prevent overselling while reserving 1–6 selected seats atomically.
-- Complete or recover purchases across service crashes, retries and lost messages.
-- Preserve financial identities, purchase history and safe cancellation/refund outcomes.
-- Give each service clear data ownership and use Kafka for durable workflow delivery.
-- Rebuild Reporting independently without repeating operational work.
-- Verify correctness with real databases, Kafka and independent service processes.
-
-### Non-goals
-
-- Real charges, card storage, email or SMS.
-- Partial cancellation, ticket transfer/resale, dynamic pricing or live rescheduling.
-- Unrestricted Catalog editing after publication.
-- A browser frontend or production-HA claim for the local single-broker stack.
-
-## Scope
-
-Three core services—Booking, Inventory and Payment—plus a Reporting worker and
-provider simulator. Catalog/Auth remain Booking modules. Tickets use SGD and
-assigned seats; holds expire within five minutes or at event start. Eligible
-whole-booking cancellation receives a full refund.
-
-## System architecture
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -69,30 +31,24 @@ flowchart LR
     S --> SDB[(Provider DB)]
 ```
 
-Customer/provider boundaries use HTTP. Kafka carries internal workflow commands,
-results and business facts; authenticated Inventory reads remain synchronous.
-
-## Data ownership
-
 | Component | Responsibility | Transport |
 | --- | --- | --- |
-| Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and durable saga coordination | Customer HTTP; Kafka commands/results; authenticated Inventory reads |
-| Inventory | Holds, expiry, allocation, finalization and release | Kafka commands/results; authenticated HTTP reads |
-| Payment | Financial attempts, refunds and provider reconciliation | Kafka commands/results; provider HTTP |
-| Reporting | Independent, rebuildable business projections | Kafka business facts; protected HTTP reads |
+| Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
+| Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
+| Payment | Financial attempts, refunds and provider reconciliation | Kafka *(target)*; provider HTTP |
+| Reporting *(target)* | Independent, rebuildable business projections | Kafka business facts |
 | Provider simulator | Idempotent simulated charges and refunds | Authenticated HTTP |
 
-Each process owns its database and migrations; no cross-service SQL or shared
-persistence entities. The [README](../README.md#architecture) gives the high-level view.
+Each process owns its database and migrations. There is no cross-service SQL or
+shared persistence model; cross-service IDs are references, not foreign keys.
 
 ## Data models
 
-Essential columns only. `PK` = primary key, `FK` = local foreign key,
-`UK` = unique key; multiple PK fields form one composite key. Cross-service IDs
-are references, not foreign keys. These diagrams show the M4 model; Inventory
-allocation, Booking saga extensions and Reporting still need migrations.
-Lines show parent/child relationships and cardinality. Composite foreign-key
-mappings are listed below the diagrams.
+Essential columns only (`PK` primary key, `FK` local foreign key, `UK` unique key).
+Exact SQL: [Booking](../services/booking/src/main/resources/db/migration),
+[Inventory](../services/inventory/src/main/resources/db/migration),
+[Payment](../services/payment/src/main/resources/db/migration),
+[provider](../services/payment-simulator/src/main/resources/db/simulator).
 
 ### Booking
 
@@ -167,22 +123,20 @@ erDiagram
     }
 ```
 
-| Child foreign key | Referenced key |
-| --- | --- |
-| `BOOKED_SEAT.(booking_id, occurrence_id)` | `CONFIRMED_BOOKING.(id, occurrence_id)` |
-| `BOOKED_SEAT.(occurrence_id, seat_id)` | `SEAT.(occurrence_id, id)` |
-
 ### Inventory
 
-Proposed allocation model alongside the installed Catalog. One allocation row per
-occurrence/seat tracks its current hold or purchase; historical membership survives release.
+One allocation row per occurrence/seat points to its current hold or purchase
+(nullable, mutually exclusive). Historical membership survives release and resale.
 
 ```mermaid
 erDiagram
     CATALOG ||--o{ HOLD : ""
     CATALOG ||--o{ ALLOCATION : ""
     HOLD ||--|{ HOLD_SEAT : ""
+    HOLD ||--o{ PURCHASE_SEAT : ""
+    HOLD_SEAT ||--o| PURCHASE_SEAT : ""
     HOLD_SEAT o|--o| ALLOCATION : ""
+    PURCHASE_SEAT o|--o| ALLOCATION : ""
     CATALOG {
         uuid occurrence_id PK
         bigint version
@@ -192,38 +146,42 @@ erDiagram
         uuid id PK
         uuid occurrence_id FK
         uuid owner_id
+        uuid booking_id UK
+        uuid checkout_id UK
+        uuid payment_id UK
         timestamptz expires_at
     }
     HOLD_SEAT {
         uuid hold_id PK,FK
+        uuid occurrence_id PK,FK
         uuid seat_id PK
+        bigint price_minor
+    }
+    PURCHASE_SEAT {
+        uuid booking_id PK,FK
+        uuid occurrence_id PK,FK
+        uuid seat_id PK,FK
+        uuid hold_id FK
     }
     ALLOCATION {
         uuid occurrence_id PK,FK
         uuid seat_id PK,FK
         uuid hold_id FK
-        uuid booking_id
+        uuid booking_id FK
     }
-    OPERATION_OUTCOME {
-        uuid operation_id PK
+    OPERATION {
+        uuid id PK
+        uuid owner_id
+        text kind
         text binding
-        text outcome
-        bigint state_version
+        text result
     }
 ```
 
-| Child foreign key | Referenced key |
-| --- | --- |
-| `ALLOCATION.(hold_id, seat_id)` | `HOLD_SEAT.(hold_id, seat_id)` |
-
-`booking_id` is external. The hold reference is nullable; hold and booking pointers
-are mutually exclusive.
-
 ### Payment
 
-`checkout_id` is an external identity within Payment's local checkout binding.
-At most one unresolved attempt is allowed per client/checkout; refund status lives
-on the attempt.
+At most one unresolved attempt per client/checkout; refund status lives on the attempt.
+The provider simulator keeps its own payment ledger.
 
 ```mermaid
 erDiagram
@@ -248,62 +206,9 @@ erDiagram
     }
 ```
 
-| Child foreign key | Referenced key |
-| --- | --- |
-| `ATTEMPT.(client_id, checkout_id)` | `PAYMENT_CHECKOUT.(client_id, checkout_id)` |
-| `ATTEMPT.(client_id, checkout_id, previous_payment_id)` | `ATTEMPT.(client_id, checkout_id, id)` |
-
-### Reporting
-
-Proposed projections. Contributions deduplicate business facts; a generation
-isolates rebuilds. Occurrence IDs are external references.
-
-```mermaid
-erDiagram
-    CONTRIBUTION {
-        uuid generation_id PK
-        text producer PK
-        text fact_type PK
-        uuid fact_id PK
-        uuid occurrence_id
-        bigint amount_minor
-    }
-    OCCURRENCE_SUMMARY {
-        uuid generation_id PK
-        uuid occurrence_id PK
-        bigint confirmed_count
-        bigint cancelled_count
-        bigint captured_minor
-        bigint refunded_minor
-    }
-```
-
-### Provider simulator
-
-```mermaid
-erDiagram
-    PAYMENT_LEDGER {
-        uuid id PK
-        bigint amount_minor
-        varchar currency
-        timestamptz deadline
-        varchar status
-    }
-```
-
-Exact SQL, including sessions, idempotency keys, messaging and recovery fields:
-[Booking](../services/booking/src/main/resources/db/migration),
-[Inventory](../services/inventory/src/main/resources/db/migration),
-[Payment](../services/payment/src/main/resources/db/migration),
-[provider](../services/payment-simulator/src/main/resources/db/simulator).
-
 ## Core flows
 
 ### Catalog publication
-
-Enable `MESSAGING_ENABLED` and configure the tokens in `.env.example`. Use the
-[internal Catalog APIs](api.md#internal-catalog-apis) to publish and poll readiness.
-Publication is explicit; demo events are not automatically published.
 
 ```mermaid
 sequenceDiagram
@@ -324,19 +229,8 @@ sequenceDiagram
     B-->>Operator: PUBLISHING, INVENTORY_READY or REJECTED
 ```
 
-Matching version/hash readiness completes publication. In the M4 target, this
-makes the occurrence eligible for reservations; there is no separate open-sales step.
-
-Publishing freezes the occurrence and seats through database guards. It requires
-a nonempty layout and future start. Only version 1 is supported; retries return
-the saved publication. There is no editing, unpublish or version-advancement API,
-so check terms first. Terms include SGD prices, a six-seat request maximum and
-300-second hold cap. Snapshots are limited to 512,000 UTF-8 bytes.
-
-Process health checks do not establish Kafka catch-up; inspect publication state
-and backlog. Local Kafka has one broker, three fixed partitions per topic and
-seven-day workflow retention; business facts target 30 days for Reporting.
-Do not change partition counts without a controlled routing transition.
+Publishing is explicit and freezes the occurrence and seats; there is no edit or
+unpublish. A matching installed version/hash makes the occurrence eligible for holds.
 
 ### Holds and live reads
 
@@ -361,14 +255,13 @@ sequenceDiagram
     B-->>Customer: Observed Inventory state
 ```
 
-Inventory reserves all 1–6 seats or none. Its decision time sets the deadline to
-five minutes or event start, whichever is earlier; retries never extend it. Live
-reads remain advisory and return 503 when Inventory is unavailable. Checkout
-progress remains readable from Booking.
+Inventory reserves all 1–6 seats or none. Commands older than 30 seconds are
+rejected. The deadline is set once, at min(decision + 300 s, request + 298 s, event
+start), and retries never extend it. Live reads return 503 while Inventory is down.
 
 ### Checkout and finalization
 
-Successful checkout:
+Payment messaging is *(target)*; today Booking drives Payment over HTTP.
 
 ```mermaid
 sequenceDiagram
@@ -398,16 +291,11 @@ sequenceDiagram
     B->>B: Confirm booking
 ```
 
-If payment succeeds but Inventory definitively rejects finalization, Booking saves
-a command for [refund processing](#refund-processing). A missing finalization result
-stays pending and is reconciled; it is not permission to refund.
-
-An unresolved payment blocks a successor attempt. Only confirmed decline permits
-another within the original deadline. Every command/result uses outboxes and receipts.
+A definitive finalization rejection after payment starts a [refund](#refunds); a
+missing result stays pending and is reconciled. Only a confirmed decline permits
+another payment attempt within the original deadline.
 
 ### Cancellation
-
-Accepted cancellation:
 
 ```mermaid
 sequenceDiagram
@@ -424,13 +312,12 @@ sequenceDiagram
     B->>B: Commit CANCELLED and refund command
 ```
 
-The saved command starts [refund processing](#refund-processing). Rejected cancellation
-leaves the booking `CONFIRMED`; an unknown result stays `CANCELLING`. Inventory decides
-the cutoff under lock using database time: equality with event start is too late.
+Inventory checks the cutoff under lock using database time. Rejection leaves the
+booking `CONFIRMED`; an unknown result stays `CANCELLING`.
 
-### Refund processing
+### Refunds
 
-Shared by failed checkout finalization and accepted cancellation:
+*(target)* messaging; refunds currently run over HTTP with the same identities.
 
 ```mermaid
 sequenceDiagram
@@ -449,90 +336,51 @@ sequenceDiagram
     B->>B: Record refund progress
 ```
 
-Refund acceptance is not completion. Unknown provider outcomes remain pending and
-are reconciled using the same financial identities. Only a confirmed refund becomes
-`REFUNDED`; refund delay never reverses an accepted cancellation.
+Unknown provider outcomes stay pending and are reconciled with the same identities.
+Refund delay never reverses an accepted cancellation.
 
 ## Kafka contracts
 
-Implemented Catalog schemas and examples are in `contracts/v1/`. Snapshot hashes use SHA-256 over
-canonical UTF-8 JSON: record field order, seats sorted by UUID text and UTC times
-at PostgreSQL microsecond precision.
+Schemas and examples are in [`contracts/v1/`](../contracts/v1). Snapshot hashes are
+SHA-256 over canonical UTF-8 JSON.
 
-| Stream | Producer → consumer | Aggregate key |
+| Stream | Producer → consumer | Key |
 | --- | --- | --- |
 | Catalog publication / installation result | Booking ↔ Inventory | Occurrence ID |
 | Hold commands / results | Booking ↔ Inventory | Hold ID |
 | Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
-| Payment commands / results | Booking ↔ Payment | Checkout ID |
-| Booking and financial facts | Booking / Payment → Reporting | Checkout ID |
+| Payment commands / results *(target)* | Booking ↔ Payment | Checkout ID |
+| Booking and financial facts *(target)* | Booking / Payment → Reporting | Checkout ID |
 
 Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
-correlation/causation and source time. Commands bind the owner, purchase terms and
-relevant hold/payment/allocation identities. Retries preserve identity and binding;
-reuse with changed terms is a conflict. Reporting uses its own consumer group.
+correlation/causation and source time. Commands bind owner, terms and related
+identities; reusing an identity with changed terms is a conflict. Local Kafka has
+one broker and three partitions per topic.
 
-## Design patterns
+## Reliability patterns
 
-### Transactional outbox and consumer idempotency
+**Outbox and idempotent consumers.** Each service commits business changes, receipts
+and outgoing messages in one transaction. Spring Kafka listeners commit the offset
+only after the database commit. A failure pauses and retries only its partition, with
+no skip on exhaustion. A separate relay publishes stored bytes in bounded batches.
 
-Each service commits business changes, receipts, stream position and outgoing
-messages atomically as applicable. Consumers acknowledge offsets after commit.
-Relays send outside database locks using 30-second leases and two-second retries.
-Duplicates are expected: identical message identities/bytes are harmless; conflicting
-bytes are quarantined. Per-aggregate source sequences and version/hash bindings fence
-stale work. Sequence gaps retry without advancing offsets; there is no cross-topic ordering.
+**Quarantine.** Malformed, unsupported or conflicting messages are stored in
+`messaging.quarantine` with raw bytes and source coordinates. Sequence gaps block
+their aggregate rather than advancing. See [message repair](../scripts/README.md#message-repair).
 
-Malformed or unsupported messages enter `messaging.quarantine` with raw bytes,
-source coordinates and a reason. A diagnostic outbox entry commits alongside them;
-diagnostics omit raw payloads. Failed quarantine writes prevent acknowledgement.
-Infrastructure failures retry. Quarantine neither rejects the business operation
-nor advances its domain sequence. Receipts, bindings and quarantine are not automatically pruned.
+**Saga recovery.** Booking reconciles stalled operations with their original IDs:
+up to 24 status queries, then ACTION_REQUIRED. A missing response or NOT_FOUND never
+proves failure, so compensation needs a durable acceptance or definitive rejection.
+Stale results cannot release replacement allocations, and only Payment reconciles
+provider uncertainty.
 
-### Saga recovery and projections
+**Security.** Kafka uses per-service SASL identities and topic/group ACLs on loopback
+ports, unencrypted and unsuitable for Internet use. Service HTTP reads use scoped
+bearer tokens; customer APIs use sessions and CSRF protection.
 
-Booking persists saga progress and reconciles stalled operations using their
-original IDs and bindings. Missing responses or NOT_FOUND observations do not
-prove failure: a delayed command may still execute. The owner must return a durable
-acceptance or definitive rejection before compensation. Stale results cannot
-release replacement allocations or overwrite newer state.
+## Testing
 
-Retries preserve financial identities; Payment alone reconciles provider uncertainty.
-Exhausted recovery flags operator attention separately from business state. Accepted
-cancellation remains final while its refund is pending. History preserves original
-purchase seats/prices even after resale.
-
-Reporting deduplicates booking, cancellation, capture and refund facts in its own
-store. Replay never issues commands. Rebuilds beyond retained Kafka history require
-consistent owner snapshots and publication watermarks with no event gap.
-
-### Security boundaries
-
-Local Kafka uses separate SASL/PLAIN identities, topic/group ACLs and loopback host
-ports. Transport is unencrypted and unsuitable for Internet deployment. The
-authenticated controller stays inside Docker; customer credentials never enter Kafka.
-
-Service HTTP reads use scoped bearer credentials; customer APIs use sessions and
-CSRF protection. Scan policy and runtime patch details live with the
-[operating scripts](../scripts/README.md#security-and-runtime-images).
-
-## API and local development
-
-- [API reference](api.md): implemented customer, internal and provider endpoints.
-- [Quick start](../README.md#quick-start): configuration, startup and demo credentials.
-- [Operating scripts](../scripts/README.md): message repair, migration rehearsal and scans.
-
-## Testing and CI
-
-JUnit/Testcontainers exercises real PostgreSQL, Kafka and independent service
-processes. [CI](../.github/workflows/ci.yml) runs Maven verification, container
-smokes, Kafka ACL checks and dependency/image scans. The M4 acceptance suite must
-cover duplicate/conflicting messages, allocation races, outages, lost outcomes,
-replay and migration invariants; passing the present suite does not complete M4.
-Run commands are in [verification](../README.md#verification).
-
-## Future work
-
-Complete M4 ownership/workflow cutover and Reporting first. Later stages add
-observability, Redis and measured performance, cloud delivery, then Kubernetes/Helm,
-Argo CD and multi-broker failure experiments. These are outside this M4 design.
+JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
+covering races, duplicates, outages, restarts and migrations.
+[CI](../.github/workflows/ci.yml) adds container smokes, Kafka ACL checks and
+dependency/image scans. See [verification](../README.md#verification).

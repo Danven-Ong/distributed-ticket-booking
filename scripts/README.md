@@ -2,70 +2,57 @@
 
 | Script | Purpose |
 | --- | --- |
-| [import-legacy-payments.ps1](import-legacy-payments.ps1) | Import terminal V5 payments, preserving IDs. Not needed for fresh demos. |
-| [m4-cutover/export.ps1](m4-cutover/export.ps1) | Read-only Booking/Payment export; quiesce writes and workers first. |
-| [m4-cutover/rehearse.ps1](m4-cutover/rehearse.ps1) | Validate extraction in a disposable `m4_rehearsal_*` database. |
-| [security-scan.ps1](security-scan.ps1) | Scan built JARs and project images. |
+| [m4-cutover/export.ps1](m4-cutover/export.ps1) | Read-only Booking/Payment export for the Inventory cutover |
+| [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Build a reviewable Inventory import plan offline (Node.js 24) |
+| [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
+| [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
-For legacy imports, keep Booking stopped until export verification and import
-succeed; retain failed-verification backups.
+## Inventory ownership cutover
 
-## Migration rehearsal
+A fresh, empty stack needs only activation (see the [quick start](../README.md#quick-start)).
+Data created before Inventory owned allocation must be migrated once:
 
-Quiesce customer writes and workers for a coherent cross-store export. Run
-`scripts/m4-cutover/export.ps1` with explicit Booking/Payment container, database
-and user names. It uses separate read-only repeatable-read transactions, excludes
-credentials/accounts/sessions, and writes to ignored `backups/`.
+1. Stop customer mutations, let financial work converge, then stop all workers and
+   old application processes. Take database backups.
+2. Run `export.ps1` with explicit Booking/Payment container, database and user
+   names, writing to the ignored `backups/` folder.
+3. Run `node scripts/m4-cutover/prepare-inventory.cjs <export-dir> <plan.json>` and
+   review the plan. It refuses unresolved financial work and preserves IDs, history,
+   prices and current ownership.
+4. Start only the upgraded Inventory (it starts inactive) and run
+   `inventory-cutover.ps1 -Mode Import -Quiesced -PlanFile <plan.json>`.
+5. Run `-Mode VerifySource` with the plan and both database targets. It compares the
+   source with the export and fences source writes; a mismatch blocks cutover.
+6. Start the upgraded Booking with traffic still blocked, then run
+   `-Mode Activate -Quiesced`. Verify a purchase and cancellation before reopening traffic.
 
-Create an empty disposable `m4_rehearsal_<suffix>` database and pass it and the
-export folder to `scripts/m4-cutover/rehearse.ps1`. It rejects other names and
-existing rehearsal schemas. One transaction copies and validates identities,
-history, current ownership and financial bindings, preserving unresolved work
-and reporting its count. Historical seats never replace the current allocation.
+Before activation, roll back by dropping the `inventory_cutover_fence` triggers and
+setting `booking.inventory_cutover_verified.verified=FALSE`; Inventory stays inactive.
+**Once Inventory accepts writes, restoring the old source alone is unsafe.** Plan a
+verified forward repair instead, and never run both allocators.
 
-Rehearsal leaves source databases and provider identities untouched. It does not
-activate Inventory; live ownership and financial-driver cutover still require a
-verified maintenance, import and rollback procedure.
+## Message repair
+
+1. Stop the affected consumer, inspect the quarantined message and the owner's state,
+   and fix decoding or handling.
+2. If successors wait on a sequence gap, reset the stopped group's partition to the
+   quarantined offset and resume. Never skip a domain sequence to clear lag.
+3. Preserve message and operation IDs. Changed business intent needs a new operation.
+
+An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
+by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`
+due. A missing result never authorizes a replacement operation or a refund.
 
 ## Security scans
 
-After building and starting a disposable stack, run:
+After starting a disposable stack, run:
 
 ```powershell
 pwsh ./scripts/security-scan.ps1 -ComposeProject <project>
 ```
 
-The digest-pinned Trivy scanner checks four executable JARs and every project image
-without host credentials or the Docker socket. Keep builds/images unchanged during
-scanning. Reports and the image-ID mapping are in `.cache/security/`; failed
-replacements remove stale reports. Dependency identification is offline, but
-vulnerability/index updates require network and can change findings between runs.
-
-## Security and runtime images
-
-HIGH/CRITICAL findings, including unfixed ones, fail security scans. Scanner, download
-and missing-image failures also fail. Fix findings and rerun affected checks.
-Exceptions require explicit review of the CVE, artifact/digest, exposure evidence,
-mitigation, owner and expiry. None are approved; do not silently ignore findings.
-
-Runtime patches are defined in the POMs and Dockerfiles: LZ4/Snappy overrides,
-Ubuntu apt updates, and patched local Kafka/PostgreSQL images built from pinned
-bases. Revisit overrides on upgrades. PostgreSQL replaces `gosu` with `su-exec`
-in the entrypoint; verify both empty-volume initialization and retained-data
-restart when changing that image.
-
-## Message repair
-
-To repair:
-
-1. Stop the affected consumer. Inspect the original message and owning service's
-   state, then fix compatible decoding or handling.
-2. If successors are blocked on a sequence gap, reset the stopped group's affected
-   partition to the quarantined offset and resume. Appending the predecessor behind
-   the blocked offset cannot unblock it. Without blocked successors, replaying the
-   original bytes/key to the input topic is also possible.
-3. Preserve message/operation IDs and verify receipts and state. Never skip a domain
-   sequence to clear lag. Changed business intent needs a corrective operation.
-
-There is no automated repair command. If the original offset has expired, use
-retained source/outbox/quarantine evidence to plan explicit owner-state recovery.
+A digest-pinned Trivy scanner checks the four executable JARs and every project image;
+reports go to `.cache/security/`. Any HIGH/CRITICAL finding fails the scan, and no
+exceptions are approved. Runtime patches live in the POMs and Dockerfiles (patched
+Kafka/PostgreSQL images on pinned bases). After changing the PostgreSQL image, verify
+both empty-volume initialization and retained-data restart.
