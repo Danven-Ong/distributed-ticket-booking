@@ -164,8 +164,20 @@ public class InventoryWorkflowService implements MessageHandler {
             case "CreateHold" -> {
                 if (accepted) {
                     var h = a.hold();
+                    // Missing fields are malformed content (quarantine), not an NPE (endless partition retry).
                     if (h == null
-                            || !h.id().equals(c.holdId())
+                            || h.id() == null
+                            || h.ownerId() == null
+                            || h.occurrenceId() == null
+                            || h.contentHash() == null
+                            || h.createdAt() == null
+                            || h.expiresAt() == null
+                            || h.seatIds() == null
+                            || h.seatIds().isEmpty()
+                            || h.seatIds().stream().anyMatch(Objects::isNull)) {
+                        throw new Invalid("Accepted hold is missing required fields");
+                    }
+                    if (!h.id().equals(c.holdId())
                             || !h.ownerId().equals(c.ownerId())
                             || !h.occurrenceId().equals(c.occurrenceId())
                             || !new HashSet<>(h.seatIds()).equals(new HashSet<>(c.seatIds()))

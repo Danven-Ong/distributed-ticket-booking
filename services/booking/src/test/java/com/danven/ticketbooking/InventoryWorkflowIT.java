@@ -53,6 +53,7 @@ class InventoryWorkflowIT {
     @Autowired CheckoutService checkouts;
     @Autowired MessagingService messages;
     @Autowired TransactionTemplate tx;
+    @Autowired InventoryWorkflowRepository workflows;
 
     @Test
     void acceptanceIsPendingAndOwnerKeyBindingSurvivesInventoryOutage() throws Exception {
@@ -693,6 +694,149 @@ class InventoryWorkflowIT {
                     .isZero();
         } finally {
             inventory.sql.update("UPDATE inventory.authority SET active=TRUE WHERE singleton");
+        }
+    }
+
+    @Test
+    void malformedAcceptedHoldIsQuarantinedAndIndependentSuccessorOnSamePartitionProgresses() throws Exception {
+        var e = event(2);
+        publish(e);
+        var binding = catalog.status(e.id());
+        UUID owner = owner("alice"), poison = UUID.randomUUID(), successor = UUID.randomUUID();
+        var poisonCommand = pendingHold(owner, poison, e.id(), List.of(e.seats().get(0)), binding);
+        var successorCommand = pendingHold(owner, successor, e.id(), List.of(e.seats().get(1)), binding);
+        Instant created = db.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant();
+        // Only createdAt is missing; routing, Catalog binding and command echo are otherwise valid.
+        var poisonRecord =
+                sendResult(0, accepted(poisonCommand, binding, null, created.plusSeconds(290), created));
+        var successorRecord =
+                sendResult(0, accepted(successorCommand, binding, created, created.plusSeconds(290), created));
+        await(() -> outcome(successor).equals("ACCEPTED") && committed(0) > successorRecord.offset());
+        assertThat(
+                        db.queryForObject(
+                                "SELECT reason FROM messaging.quarantine WHERE topic='inventory.results.v1' AND"
+                                        + " partition_id=0 AND offset_id=?",
+                                String.class,
+                                poisonRecord.offset()))
+                .isEqualTo("Accepted hold is missing required fields");
+        assertThat(outcome(poison)).isEqualTo("PENDING");
+        assertThat(count("SELECT count(*) FROM booking.hold WHERE id=?", poison)).isZero();
+        assertThat(count("SELECT count(*) FROM booking.hold_seat WHERE hold_id=?", poison)).isZero();
+        assertThat(count("SELECT count(*) FROM booking.hold WHERE id=?", successor)).isEqualTo(1);
+        assertThat(count("SELECT count(*) FROM booking.hold_seat WHERE hold_id=?", successor)).isEqualTo(1);
+    }
+
+    /** Saves a CreateHold intent without its command, so Inventory never answers and reconciliation waits. */
+    Allocation pendingHold(UUID owner, UUID hold, UUID occurrence, List<UUID> seats, CatalogService.Status binding) {
+        var command =
+                new Allocation(
+                        owner,
+                        occurrence,
+                        hold,
+                        null,
+                        null,
+                        null,
+                        seats,
+                        db.queryForObject("SELECT clock_timestamp()", OffsetDateTime.class).toInstant(),
+                        null,
+                        null,
+                        null,
+                        null);
+        tx.executeWithoutResult(
+                s -> {
+                    workflows.insert(
+                            hold,
+                            owner,
+                            "CreateHold",
+                            UUID.randomUUID().toString(),
+                            "hold",
+                            hold,
+                            binding.version(),
+                            binding.contentHash(),
+                            command);
+                    db.update(
+                            "UPDATE booking.inventory_operation SET next_query_at=clock_timestamp()+interval '1 hour'"
+                                    + " WHERE id=?",
+                            hold);
+                });
+        return command;
+    }
+
+    Message accepted(Allocation c, CatalogService.Status binding, Instant created, Instant expires, Instant decided) {
+        var view =
+                new HoldView(
+                        c.holdId(),
+                        c.ownerId(),
+                        c.occurrenceId(),
+                        c.seatIds(),
+                        "ACTIVE",
+                        created,
+                        expires,
+                        binding.version(),
+                        binding.contentHash(),
+                        c.seatIds().stream().map(seat -> new Price(seat, 10000)).toList(),
+                        decided);
+        var result =
+                new Allocation(
+                        c.ownerId(),
+                        c.occurrenceId(),
+                        c.holdId(),
+                        null,
+                        null,
+                        null,
+                        c.seatIds(),
+                        c.requestedAt(),
+                        null,
+                        null,
+                        view,
+                        decided);
+        return new Message(
+                UUID.randomUUID(),
+                c.holdId(),
+                "InventoryOperationResult",
+                1,
+                "inventory",
+                "hold",
+                c.holdId(),
+                1,
+                c.holdId(),
+                c.holdId(),
+                decided,
+                new Payload(binding.version(), binding.contentHash(), null, "ACCEPTED", null, result));
+    }
+
+    org.apache.kafka.clients.producer.RecordMetadata sendResult(int partition, Message m) throws Exception {
+        try (var producer =
+                new org.apache.kafka.clients.producer.KafkaProducer<String, byte[]>(
+                        Map.of(
+                                "bootstrap.servers",
+                                inventory.kafka.getBootstrapServers(),
+                                "key.serializer",
+                                "org.apache.kafka.common.serialization.StringSerializer",
+                                "value.serializer",
+                                "org.apache.kafka.common.serialization.ByteArraySerializer"))) {
+            return producer.send(
+                            new org.apache.kafka.clients.producer.ProducerRecord<>(
+                                    "inventory.results.v1",
+                                    partition,
+                                    m.aggregateId().toString(),
+                                    json.writeValueAsBytes(m)))
+                    .get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    long committed(int partition) {
+        try (var admin =
+                org.apache.kafka.clients.admin.Admin.create(
+                        Map.of("bootstrap.servers", inventory.kafka.getBootstrapServers()))) {
+            var offset =
+                    admin.listConsumerGroupOffsets("booking-catalog-v1")
+                            .partitionsToOffsetAndMetadata()
+                            .get(5, TimeUnit.SECONDS)
+                            .get(new org.apache.kafka.common.TopicPartition("inventory.results.v1", partition));
+            return offset == null ? -1 : offset.offset();
+        } catch (Exception failure) {
+            throw new IllegalStateException(failure);
         }
     }
 
