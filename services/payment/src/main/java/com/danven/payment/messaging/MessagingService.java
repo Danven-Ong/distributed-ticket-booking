@@ -38,6 +38,31 @@ public class MessagingService {
     }
 
     /**
+     * Stages the payment's next fact version inside the caller's business transaction, on its own stream.
+     *
+     * @param occurredAt Payment database time
+     * @param fact complete current attempt state; its payment ID is the aggregate and Kafka key
+     * @return staged message identity, derived from payment and version
+     */
+    public UUID enqueueFact(Instant occurredAt, PaymentFactContracts.PaymentFact fact) {
+        UUID payment = fact.paymentId();
+        long sequence = repository.nextSequence(PaymentFactContracts.STREAM, payment);
+        UUID id = UUID.nameUUIDFromBytes(("PaymentFact:" + payment + ":" + sequence).getBytes(StandardCharsets.UTF_8));
+        var message =
+                new PaymentFactContracts.Message(
+                        id, id, "PaymentFact", 1, "payment", "payment", payment, sequence, fact.checkoutId(), id,
+                        occurredAt, fact);
+        repository.enqueue(
+                id,
+                PaymentFactContracts.STREAM,
+                payment,
+                sequence,
+                PaymentFactContracts.TOPIC,
+                json.writeValueAsString(message));
+        return id;
+    }
+
+    /**
      * Queues a Payment result on the checkout stream inside the caller's business transaction.
      *
      * @param messageId stable identity; deterministic for state changes so one version is emitted once

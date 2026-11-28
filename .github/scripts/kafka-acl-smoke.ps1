@@ -6,9 +6,9 @@ set -euo pipefail
 umask 077
 for user in booking inventory payment; do
  case "$user" in
-  booking) password="$KAFKA_BOOKING_PASSWORD"; forbidden=inventory.catalog-results.v1; group=payment-workflows-v1 ;;
-  inventory) password="$KAFKA_INVENTORY_PASSWORD"; forbidden=catalog.publications.v1; group=forbidden-group ;;
-  payment) password="$KAFKA_PAYMENT_PASSWORD"; forbidden=payment.commands.v1; group=booking-payments-v1 ;;
+  booking) password="$KAFKA_BOOKING_PASSWORD"; forbidden="inventory.catalog-results.v1 payment.facts.v1"; group=payment-workflows-v1 ;;
+  inventory) password="$KAFKA_INVENTORY_PASSWORD"; forbidden="catalog.publications.v1 booking.facts.v1"; group=forbidden-group ;;
+  payment) password="$KAFKA_PAYMENT_PASSWORD"; forbidden="payment.commands.v1 booking.facts.v1"; group=booking-payments-v1 ;;
  esac
  cat > /tmp/acl-probe.properties <<EOF
 bootstrap.servers=localhost:9092
@@ -18,12 +18,14 @@ sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule require
 request.timeout.ms=3000
 delivery.timeout.ms=6000
 EOF
- set +e
- /opt/kafka/bin/kafka-producer-perf-test.sh --topic "$forbidden" --num-records 1 --record-size 1 --throughput -1 --producer.config /tmp/acl-probe.properties > /tmp/acl-probe.log 2>&1
- set -e
- grep -q 'TopicAuthorizationException' /tmp/acl-probe.log || { echo "Expected topic denial for $user" >&2; exit 1; }
- # CLI tools may print authorization failure while returning zero; the explicit denial above is authoritative.
- echo "Verified forbidden-topic write denied for $user"
+ for topic in $forbidden; do
+  set +e
+  /opt/kafka/bin/kafka-producer-perf-test.sh --topic "$topic" --num-records 1 --record-size 1 --throughput -1 --producer.config /tmp/acl-probe.properties > /tmp/acl-probe.log 2>&1
+  set -e
+  grep -q 'TopicAuthorizationException' /tmp/acl-probe.log || { echo "Expected $topic denial for $user" >&2; exit 1; }
+  # CLI tools may print authorization failure while returning zero; the explicit denial above is authoritative.
+  echo "Verified $topic write denied for $user"
+ done
  set +e
  /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --command-config /tmp/acl-probe.properties --group "$group" --describe > /tmp/acl-group.log 2>&1
  set -e

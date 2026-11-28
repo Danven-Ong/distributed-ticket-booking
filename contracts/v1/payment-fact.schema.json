@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Payment facts v1",
+  "description": "Payment writes to compacted payment.facts.v1. Each message is the complete current state of one payment attempt; key = payment ID. Captured minus refunded is cash flow, not recognized revenue.",
+  "type": "object",
+  "required": [
+    "messageId",
+    "operationId",
+    "type",
+    "schemaVersion",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "sequence",
+    "correlationId",
+    "causationId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "operationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Equals messageId; a fact is not a business operation."
+    },
+    "type": {
+      "const": "PaymentFact"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "producer": {
+      "const": "payment"
+    },
+    "aggregateType": {
+      "const": "payment"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Kafka key and compaction key."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Fact version per aggregate. Increases by one per staged fact; compaction may remove earlier versions, so consumers keep the highest and never wait for gaps."
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Producer database time the fact was staged."
+    },
+    "payload": {
+      "$ref": "#/$defs/paymentFact"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "paymentFact": {
+      "type": "object",
+      "required": [
+        "paymentId",
+        "checkoutId",
+        "previousPaymentId",
+        "amountMinor",
+        "currency",
+        "status",
+        "paymentVersion",
+        "capturedMinor",
+        "refundedMinor",
+        "refundId"
+      ],
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Equals aggregateId."
+        },
+        "checkoutId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Joins to CheckoutFact for occurrence attribution."
+        },
+        "previousPaymentId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "amountMinor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "currency": {
+          "const": "SGD"
+        },
+        "status": {
+          "enum": [
+            "PENDING",
+            "DECLINED",
+            "SUCCEEDED",
+            "REFUND_PENDING",
+            "REFUNDED"
+          ]
+        },
+        "paymentVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Payment's stored attempt version, informational; consumers order by sequence."
+        },
+        "capturedMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "amountMinor once SUCCEEDED, REFUND_PENDING or REFUNDED, otherwise 0."
+        },
+        "refundedMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "amountMinor once REFUNDED, otherwise 0. Refunds are full."
+        },
+        "refundId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

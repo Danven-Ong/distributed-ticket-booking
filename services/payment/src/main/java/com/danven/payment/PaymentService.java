@@ -25,17 +25,20 @@ public class PaymentService {
     private final PaymentRepository repository;
     private final Duration budget;
     private final PaymentResultOutbox results;
+    private final PaymentFactOutbox facts;
 
     PaymentService(
             PaymentRepository repository,
             @Value("${payment.recovery-budget:PT2M}") Duration budget,
-            PaymentResultOutbox results) {
+            PaymentResultOutbox results,
+            PaymentFactOutbox facts) {
         if (budget.isNegative() || budget.isZero()) {
             throw new IllegalArgumentException("Positive recovery budget required");
         }
         this.repository = repository;
         this.budget = budget;
         this.results = results;
+        this.facts = facts;
     }
 
     /**
@@ -261,8 +264,10 @@ public class PaymentService {
         return checkout + ":" + payment;
     }
 
+    /** Every stored version advance stages both Booking's coordination result and the public fact. */
     private void stateChanged(String client, UUID payment) {
         results.stateChanged(client, payment);
+        facts.changed(client, payment);
     }
 
     private PaymentRepository.Group group(String client, UUID checkout, boolean lock) {

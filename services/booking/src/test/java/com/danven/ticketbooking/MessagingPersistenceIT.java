@@ -59,6 +59,30 @@ class MessagingPersistenceIT {
     }
 
     @Test
+    void projectionFactsNeverDelayEarlierQueuedCoordinationMessages() {
+        UUID checkout = UUID.randomUUID(), aggregate = UUID.randomUUID();
+        try {
+            // The fact is older, as after a large backfill, yet the coordination message is claimed first.
+            tx.executeWithoutResult(
+                    s -> db.update(
+                            "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body,created_at)"
+                                    + " VALUES (?,'checkout-facts',?,1,'booking.facts.v1','{}',clock_timestamp()-interval '1 hour')",
+                            UUID.randomUUID(),
+                            checkout));
+            tx.executeWithoutResult(s -> messages.enqueue(message(aggregate, 1), "fixture"));
+            var first = messages.claim();
+            assertThat(first.aggregate()).isEqualTo(aggregate);
+            messages.published(first);
+            var second = messages.claim();
+            assertThat(second.aggregate()).isEqualTo(checkout);
+            assertThat(second.topic()).isEqualTo("booking.facts.v1");
+            messages.published(second);
+        } finally {
+            db.update("DELETE FROM messaging.outbox WHERE aggregate_id IN (?,?)", checkout, aggregate);
+        }
+    }
+
+    @Test
     void poisonAndDiagnosticCommitTogetherAndPublicationFailureRetainsBoth() {
         String topic = "fixture-" + UUID.randomUUID();
         db.execute(

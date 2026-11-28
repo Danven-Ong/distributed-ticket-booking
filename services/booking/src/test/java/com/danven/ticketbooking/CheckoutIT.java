@@ -526,6 +526,77 @@ class CheckoutIT {
         }
     }
 
+    /** Every committed checkout change stages its fact in the same transaction, so the newest fact always matches. */
+    @AfterEach
+    void factsMatchCheckouts() {
+        assertThat(
+                        jdbc.queryForList(
+                                """
+                SELECT c.id FROM booking.checkout c
+                LEFT JOIN booking.confirmed_booking b ON b.checkout_id=c.id
+                LEFT JOIN LATERAL (SELECT body::json->'payload' p FROM messaging.outbox o
+                  WHERE o.stream_type='checkout-facts' AND o.aggregate_id=c.id ORDER BY o.sequence DESC LIMIT 1) f ON TRUE
+                WHERE f.p IS NULL OR f.p->>'resolution'<>c.resolution OR (f.p->>'bookingId') IS DISTINCT FROM b.id::text
+                """,
+                                UUID.class))
+                .as("checkouts whose newest fact is missing or stale")
+                .isEmpty();
+    }
+
+    @Test
+    void checkoutFactsPublishCompleteStateInOrderThroughCancellation() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            var confirmed = awaitCheckout(alice, id(tree(alice.create(hold(alice, 2), key()))), "CONFIRMED");
+            UUID checkout = id(confirmed), booking = UUID.fromString(confirmed.path("bookingId").asText());
+            String path = "/api/v1/bookings/" + booking + "/cancellation";
+            assertThat(alice.send("POST", path, null, key(), true).statusCode()).isIn(200, 202);
+            awaitCondition(() -> alice.get(checkout).path("status").asText().equals("CANCELLED"));
+
+            var facts = checkoutFacts(checkout, 3);
+            assertThat(facts.stream().map(f -> f.path("sequence").asLong())).containsExactly(1L, 2L, 3L);
+            assertThat(facts.stream().map(f -> f.path("payload").path("resolution").asText()))
+                    .containsExactly("OPEN", "CONFIRMED", "CANCELLED");
+            var last = facts.getLast().path("payload");
+            assertThat(last.path("checkoutId").asText()).isEqualTo(checkout.toString());
+            assertThat(last.path("seatCount").asInt()).isEqualTo(2);
+            assertThat(last.path("amountMinor").asLong()).isEqualTo(confirmed.path("amountMinor").asLong());
+            assertThat(last.path("bookingId").asText()).isEqualTo(booking.toString());
+            assertThat(last.path("confirmedAt").isNull()).isFalse();
+            assertThat(last.path("cancelledAt").isNull()).isFalse();
+            assertThat(facts.getFirst().path("payload").path("bookingId").isNull()).isTrue();
+            assertThat(facts.getFirst().path("payload").path("occurrenceId").asText())
+                    .isEqualTo(last.path("occurrenceId").asText());
+        }
+    }
+
+    /** Reads a checkout's facts from Kafka, checking the record key is the checkout ID. */
+    private List<JsonNode> checkoutFacts(UUID checkout, int expected) throws Exception {
+        try (var consumer =
+                new org.apache.kafka.clients.consumer.KafkaConsumer<String, String>(
+                        Map.of(
+                                "bootstrap.servers", inventory.kafka.getBootstrapServers(),
+                                "enable.auto.commit", false,
+                                "key.deserializer", org.apache.kafka.common.serialization.StringDeserializer.class,
+                                "value.deserializer", org.apache.kafka.common.serialization.StringDeserializer.class))) {
+            var partitions =
+                    java.util.stream.IntStream.range(0, 3)
+                            .mapToObj(i -> new org.apache.kafka.common.TopicPartition("booking.facts.v1", i))
+                            .toList();
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            var found = new ArrayList<JsonNode>();
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (found.size() < expected && System.nanoTime() < limit) {
+                for (var r : consumer.poll(Duration.ofMillis(200))) {
+                    if (r.key().equals(checkout.toString())) {
+                        found.add(json.readTree(r.value()));
+                    }
+                }
+            }
+            return found;
+        }
+    }
+
     @Test
     void reconciliationSkipsCheckoutLockedByResultApplication() throws Exception {
         try (var alice = new Browser("alice", port)) {

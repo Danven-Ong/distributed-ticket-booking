@@ -1,5 +1,7 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.ticketbooking.messaging.CheckoutFactContracts;
+
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -263,6 +265,38 @@ class CheckoutRepository {
                 .param("hold", hold.id())
                 .update();
         resolution(row.id(), "CONFIRMED");
+    }
+
+    /** @return complete current checkout state for its published fact; the V12 backfill uses the same mapping */
+    CheckoutFactContracts.CheckoutFact fact(UUID checkout) {
+        return jdbc.sql(
+                        """
+                SELECT c.id,h.occurrence_id,(SELECT count(*) FROM booking.checkout_seat s WHERE s.checkout_id=c.id) seats,
+                  c.amount_minor,c.currency,c.resolution,b.id booking_id,b.confirmed_at,x.cancelled_at,c.created_at
+                FROM booking.checkout c JOIN booking.hold h ON h.id=c.hold_id
+                LEFT JOIN booking.confirmed_booking b ON b.checkout_id=c.id
+                LEFT JOIN booking.cancellation x ON x.booking_id=b.id
+                WHERE c.id=:id
+                """)
+                .param("id", checkout)
+                .query(
+                        (r, n) ->
+                                new CheckoutFactContracts.CheckoutFact(
+                                        r.getObject("id", UUID.class),
+                                        r.getObject("occurrence_id", UUID.class),
+                                        r.getInt("seats"),
+                                        r.getLong("amount_minor"),
+                                        r.getString("currency"),
+                                        r.getString("resolution"),
+                                        r.getObject("booking_id", UUID.class),
+                                        instant(r.getObject("confirmed_at", OffsetDateTime.class)),
+                                        instant(r.getObject("cancelled_at", OffsetDateTime.class)),
+                                        instant(r.getObject("created_at", OffsetDateTime.class))))
+                .single();
+    }
+
+    private static Instant instant(OffsetDateTime value) {
+        return value == null ? null : value.toInstant();
     }
 
     void resolution(UUID checkout, String resolution) {

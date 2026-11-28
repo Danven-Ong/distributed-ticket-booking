@@ -10,6 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 /** Validates messages and coordinates atomic receipt/effects/outbox work; SQL belongs to MessagingRepository. */
 @Service
@@ -204,6 +205,45 @@ public class MessagingService {
                 message.aggregateId(),
                 message.sequence(),
                 () -> effect.accept(message));
+    }
+
+    /**
+     * Stages the checkout's next fact version inside the caller's business transaction. The sequence is allocated
+     * under its row lock before the state is read, so a later version always reflects every earlier committed change.
+     *
+     * @param checkout fact aggregate and Kafka key
+     * @param occurredAt Booking database time
+     * @param state reads the complete current checkout state after the sequence lock is held
+     * @return staged message identity, derived from checkout and version
+     */
+    public UUID checkoutFact(
+            UUID checkout, java.time.Instant occurredAt, Supplier<CheckoutFactContracts.CheckoutFact> state) {
+        long sequence = repository.nextSequence(CheckoutFactContracts.STREAM, checkout);
+        UUID id =
+                UUID.nameUUIDFromBytes(
+                        ("CheckoutFact:" + checkout + ":" + sequence).getBytes(StandardCharsets.UTF_8));
+        var message =
+                new CheckoutFactContracts.Message(
+                        id,
+                        id,
+                        "CheckoutFact",
+                        1,
+                        "booking",
+                        "checkout",
+                        checkout,
+                        sequence,
+                        checkout,
+                        id,
+                        occurredAt,
+                        state.get());
+        repository.enqueueWorkflow(
+                id,
+                CheckoutFactContracts.STREAM,
+                checkout,
+                sequence,
+                CheckoutFactContracts.TOPIC,
+                json.writeValueAsString(message));
+        return id;
     }
 
     static final String PAYMENT_STREAM = "payment-checkout";

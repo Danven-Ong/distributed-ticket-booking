@@ -11,6 +11,10 @@ args=(--bootstrap-server kafka:9092 --command-config /tmp/admin.properties)
 for topic in catalog.publications.v1 inventory.catalog-results.v1 inventory.commands.v1 inventory.results.v1 payment.commands.v1 payment.results.v1 messaging.quarantine.v1; do
  /opt/kafka/bin/kafka-topics.sh "${args[@]}" --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config retention.ms=604800000
 done
+# Projection facts: complete state per key, compacted so a rebuild can always replay from the beginning.
+for topic in booking.facts.v1 payment.facts.v1; do
+ /opt/kafka/bin/kafka-topics.sh "${args[@]}" --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config cleanup.policy=compact
+done
 acl() { /opt/kafka/bin/kafka-acls.sh "${args[@]}" --add "$@"; }
 acl --allow-principal User:booking --operation Write --operation Describe --topic catalog.publications.v1
 acl --allow-principal User:inventory --operation Read --operation Describe --topic catalog.publications.v1
@@ -25,6 +29,8 @@ acl --allow-principal User:booking --operation Write --operation Describe --topi
 acl --allow-principal User:payment --operation Read --operation Describe --topic payment.commands.v1
 acl --allow-principal User:payment --operation Write --operation Describe --topic payment.results.v1
 acl --allow-principal User:booking --operation Read --operation Describe --topic payment.results.v1
+acl --allow-principal User:booking --operation Write --operation Describe --topic booking.facts.v1
+acl --allow-principal User:payment --operation Write --operation Describe --topic payment.facts.v1
 acl --allow-principal User:payment --operation Read --group payment-workflows-v1
 acl --allow-principal User:booking --operation Read --group booking-payments-v1
 for user in booking inventory; do

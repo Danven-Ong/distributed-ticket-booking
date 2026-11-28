@@ -61,6 +61,9 @@ public class MessagingRepository {
     }
 
     /**
+     * Projection facts sort after coordination messages, so a fact backlog (such as the backfill) never delays
+     * workflow commands or results.
+     *
      * @param lease new fencing identity allocated by the service
      * @return earliest eligible message with a 30-second lease, or null; caller owns the claim transaction
      */
@@ -73,7 +76,7 @@ public class MessagingRepository {
                           WHERE o.published_at IS NULL AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
                             AND NOT EXISTS(SELECT 1 FROM messaging.outbox p WHERE p.stream_type=o.stream_type AND p.aggregate_id=o.aggregate_id
                                            AND p.sequence<o.sequence AND p.published_at IS NULL)
-                          ORDER BY o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+                          ORDER BY o.stream_type='checkout-facts',o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
                         ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
                         FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
                         """,
