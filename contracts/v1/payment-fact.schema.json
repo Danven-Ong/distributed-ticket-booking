@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Payment facts v1",
-  "description": "Payment writes to compacted payment.facts.v1. Each message is the complete current state of one payment attempt; key = payment ID. Captured minus refunded is cash flow, not recognized revenue.",
+  "description": "Payment writes to payment.facts.v1. Every version is retained (no compaction or expiry). Each message is the complete current state of one payment attempt; key = payment ID. Captured minus refunded is cash flow, not recognized revenue.",
   "type": "object",
   "required": [
     "messageId",
@@ -42,12 +42,12 @@
     "aggregateId": {
       "type": "string",
       "format": "uuid",
-      "description": "Kafka key and compaction key."
+      "description": "Kafka key."
     },
     "sequence": {
       "type": "integer",
       "minimum": 1,
-      "description": "Fact version per aggregate. Increases by one per staged fact; compaction may remove earlier versions, so consumers keep the highest and never wait for gaps."
+      "description": "Fact version per aggregate. Increases by one per staged fact. Relays may duplicate or reorder versions, so consumers keep the highest, ignore duplicates and older versions, and quarantine different content at the same version."
     },
     "correlationId": {
       "type": "string",

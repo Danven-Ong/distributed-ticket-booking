@@ -7,7 +7,9 @@ import java.util.UUID;
 
 /**
  * Stages outgoing messages inside the caller's business transaction and serves the relay's claim/acknowledge cycle.
- * Messages on one stream and aggregate are published strictly in sequence order.
+ * A message is claimable only after every earlier sequence on its stream and aggregate is published, so one relay
+ * publishes in sequence order. Across instances, a relay that pauses past its lease can still send a late duplicate
+ * after a successor has published newer sequences; consumers must tolerate that (receipts, versions).
  */
 public class OutboxService implements OutboxStore {
     private final MessagingRepository repository;

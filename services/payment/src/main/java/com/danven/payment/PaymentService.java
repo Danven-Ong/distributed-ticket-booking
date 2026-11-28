@@ -99,6 +99,8 @@ public class PaymentService {
             }
             id = UUID.randomUUID();
             repository.createAttempt(id, client, checkout, input.previousPaymentId());
+            // A new attempt is current state too: its version-0 PENDING fact commits with the attempt.
+            facts.changed(client, id);
         } else {
             id = existing.orElseThrow();
         }

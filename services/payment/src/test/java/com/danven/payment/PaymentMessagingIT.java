@@ -69,7 +69,7 @@ class PaymentMessagingIT {
                             new NewTopic(RESULT_TOPIC, 3, (short) 1),
                             new NewTopic("messaging.quarantine.v1", 3, (short) 1),
                             new NewTopic(PaymentFactContracts.TOPIC, 3, (short) 1)
-                                    .configs(Map.of("cleanup.policy", "compact"))))
+                                    .configs(Map.of("cleanup.policy", "delete", "retention.ms", "-1", "retention.bytes", "-1"))))
                     .all()
                     .get(30, TimeUnit.SECONDS);
         } catch (Exception failure) {
@@ -214,13 +214,14 @@ class PaymentMessagingIT {
         assertThat(all.stream().map(Message::sequence))
                 .containsExactlyElementsOf(java.util.stream.LongStream.rangeClosed(1, all.size()).boxed().toList());
 
-        // Each stored version advance also published one complete PaymentFact, keyed by payment, in order.
-        var facts = facts(payment, 3);
-        assertThat(facts.stream().map(PaymentFactContracts.Message::sequence)).containsExactly(1L, 2L, 3L);
-        assertThat(facts.stream().map(f -> f.payload().status())).containsExactly("SUCCEEDED", "REFUND_PENDING", "REFUNDED");
-        assertThat(facts.stream().map(f -> f.payload().paymentVersion())).containsExactly(1L, 2L, 3L);
-        assertThat(facts.stream().map(f -> f.payload().capturedMinor())).containsExactly(900L, 900L, 900L);
-        assertThat(facts.stream().map(f -> f.payload().refundedMinor())).containsExactly(0L, 0L, 900L);
+        // Creation and each stored version advance published one complete PaymentFact, keyed by payment, in order.
+        var facts = facts(payment, 4);
+        assertThat(facts.stream().map(PaymentFactContracts.Message::sequence)).containsExactly(1L, 2L, 3L, 4L);
+        assertThat(facts.stream().map(f -> f.payload().status()))
+                .containsExactly("PENDING", "SUCCEEDED", "REFUND_PENDING", "REFUNDED");
+        assertThat(facts.stream().map(f -> f.payload().paymentVersion())).containsExactly(0L, 1L, 2L, 3L);
+        assertThat(facts.stream().map(f -> f.payload().capturedMinor())).containsExactly(0L, 900L, 900L, 900L);
+        assertThat(facts.stream().map(f -> f.payload().refundedMinor())).containsExactly(0L, 0L, 0L, 900L);
         assertThat(facts.getFirst().payload().refundId()).isNull();
         assertThat(facts.getLast().payload().refundId()).isEqualTo(accepted.payload().payment().refundId());
         assertThat(facts).allSatisfy(f -> {
@@ -483,8 +484,8 @@ class PaymentMessagingIT {
         assertThat(payments.view("booking", payment).version()).isEqualTo(1);
         assertThat(count("messaging.outbox WHERE aggregate_id=? AND body LIKE '%PaymentStateChanged%'", checkout))
                 .isEqualTo(1);
-        // The rolled-back attempt staged no fact; only the committed version has one.
-        assertThat(count("messaging.outbox WHERE aggregate_id=? AND stream_type='payment-facts'", payment)).isEqualTo(1);
+        // The rolled-back version change staged no fact: only the creation and the committed version have one.
+        assertThat(count("messaging.outbox WHERE aggregate_id=? AND stream_type='payment-facts'", payment)).isEqualTo(2);
         assertThat(awaitResult(checkout, "PaymentStateChanged").payload().payment().status()).isEqualTo("SUCCEEDED");
     }
 

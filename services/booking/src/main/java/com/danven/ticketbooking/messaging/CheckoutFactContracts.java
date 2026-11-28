@@ -8,7 +8,7 @@ import java.util.UUID;
  * entities. Each fact is the complete current checkout state, so a consumer keeps the highest sequence per key.
  */
 public final class CheckoutFactContracts {
-    /** Booking writes, Reporting reads; compacted; key = checkout ID. */
+    /** Booking writes, Reporting reads; every version retained; key = checkout ID. */
     public static final String TOPIC = "booking.facts.v1";
 
     /** Outbox stream; its per-checkout sequence is the fact version. */
@@ -25,7 +25,7 @@ public final class CheckoutFactContracts {
      * @param schemaVersion one
      * @param producer always booking
      * @param aggregateType always checkout
-     * @param aggregateId checkout ID, Kafka key and compaction key
+     * @param aggregateId checkout ID and Kafka key
      * @param sequence fact version per checkout, starting at one
      * @param correlationId checkout ID
      * @param causationId equals messageId

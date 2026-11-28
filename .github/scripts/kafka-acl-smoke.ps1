@@ -32,7 +32,15 @@ EOF
  grep -q 'GroupAuthorizationException' /tmp/acl-group.log || { echo "Expected group denial for $user" >&2; exit 1; }
  echo "Verified group $group denied for $user"
 done
-rm -f /tmp/acl-probe.properties /tmp/acl-probe.log /tmp/acl-group.log
+# Fact topics retain every version: no compaction and no time or size expiry, including topics created by older setups.
+for topic in booking.facts.v1 payment.facts.v1; do
+ /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --command-config /tmp/admin.properties --describe --entity-type topics --entity-name "$topic" > /tmp/acl-config.log
+ for setting in cleanup.policy=delete retention.ms=-1 retention.bytes=-1; do
+  grep -q " $setting " /tmp/acl-config.log || { echo "Expected $setting on $topic" >&2; cat /tmp/acl-config.log >&2; exit 1; }
+ done
+ echo "Verified $topic retains every version"
+done
+rm -f /tmp/acl-probe.properties /tmp/acl-probe.log /tmp/acl-group.log /tmp/acl-config.log
 '@
 $probe | docker compose -p $ComposeProject exec -T kafka /bin/bash
 if($LASTEXITCODE -ne 0) { throw 'Kafka ACL negative check failed' }

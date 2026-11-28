@@ -880,6 +880,14 @@ class CheckoutIT {
                                     "SELECT action_required FROM payment.attempt WHERE id=?",
                                     Boolean.class,
                                     paymentId));
+            // Payment's attention is a version change; wait until Booking has applied it, otherwise the
+            // reconciliation claim correctly skips the checkout that result application still holds locked.
+            awaitCondition(
+                    () ->
+                            jdbc.queryForObject(
+                                    "SELECT payment_attention FROM booking.payment_request WHERE id=?",
+                                    Boolean.class,
+                                    request));
             jdbc.update(
                     "UPDATE booking.payment_request SET poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
                     request);

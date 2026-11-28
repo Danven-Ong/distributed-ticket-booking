@@ -8,7 +8,8 @@ import org.springframework.stereotype.Component;
 import java.util.UUID;
 
 /**
- * Stages a {@code PaymentFact} in the outbox inside the caller's transaction on every stored attempt version advance.
+ * Stages a {@code PaymentFact} in the outbox inside the caller's transaction when an attempt is created (version 0)
+ * and on every stored version advance.
  * Facts are for independent projections (Reporting); Booking coordinates only from {@code payment.results.v1}.
  */
 @Component
@@ -22,10 +23,10 @@ class PaymentFactOutbox {
     }
 
     /**
-     * Call while the caller still holds the attempt's row lock from its version update.
+     * Call while the caller still holds the attempt's row lock from its insert or version update.
      *
      * @param client owning integration
-     * @param payment attempt whose stored version just advanced
+     * @param payment attempt just created or whose stored version just advanced
      */
     void changed(String client, UUID payment) {
         messages.enqueueFact(repository.now(), fact(repository.find(client, payment).orElseThrow()));

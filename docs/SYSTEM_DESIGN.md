@@ -354,8 +354,8 @@ SHA-256 over canonical UTF-8 JSON.
 | Hold commands / results | Booking ↔ Inventory | Hold ID |
 | Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
 | Payment commands / results | Booking ↔ Payment | Checkout ID |
-| Checkout facts (`booking.facts.v1`, compacted) | Booking → projections | Checkout ID |
-| Payment facts (`payment.facts.v1`, compacted) | Payment → projections | Payment ID |
+| Checkout facts (`booking.facts.v1`, every version retained) | Booking → projections | Checkout ID |
+| Payment facts (`payment.facts.v1`, every version retained) | Payment → projections | Payment ID |
 
 Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
 correlation/causation and source time. Commands bind owner, terms and related
@@ -370,13 +370,22 @@ Payment and Inventory commands for one checkout use separate sequences, so neith
 consumer sees gaps from the other's stream.
 
 Facts carry complete current state, staged in the same transaction as each change:
-Booking on checkout creation and every resolution change, Payment on every stored
-version change, with Payment's captured and refunded amounts (cash flow, not revenue).
-Their sequence is a per-key version; compaction may remove earlier versions, so
-consumers keep the highest and never wait for gaps. Booking V12 and Payment V3
-backfill version 1 for existing data. The relay publishes coordination messages
-before facts, so a fact backlog never delays a workflow. No service coordinates
-from facts.
+Booking on checkout creation and every resolution change, Payment on attempt
+creation and every stored version change, with Payment's captured and refunded
+amounts (cash flow, not revenue). Their sequence is a per-key version. Consumers keep
+the highest version per key, ignore exact duplicates and older versions, quarantine
+different content at the same version, and never wait for gaps. Fact topics keep
+every version (no compaction, no time or size expiry), so a rebuild replays the full
+history and never depends on publication order. Storage and rebuild time grow with
+history; finite retention first needs a tested snapshot/bootstrap design. Booking V12
+and Payment V3 backfill version 1 for existing data. The relay publishes coordination
+messages before facts, so a fact backlog never delays a workflow. No service
+coordinates from facts.
+
+The relay keeps per-stream order within one relay, not across instances. A relay that
+pauses past its 30-second lease cannot acknowledge the row, but its send can still
+land after a successor has published newer versions. Workflow consumers skip such
+duplicates by receipt; fact consumers ignore them by version.
 
 ## Reliability patterns
 

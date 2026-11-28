@@ -1,6 +1,7 @@
 package com.danven.messaging;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;
@@ -8,6 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -15,8 +17,10 @@ import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** Outbox claim order, lease fencing, sequences, receipts and quarantine against real PostgreSQL. */
@@ -171,6 +175,76 @@ class MessagingRepositoryIT {
         assertThat(diagnostic.body()).contains("\"offset\":40").contains("MessageQuarantined");
         assertThat(outbox.claim()).isNull();
         assertThat(outbox.diagnostics().get("quarantine_count")).isEqualTo(1L);
+    }
+
+    /**
+     * Lease fencing protects the outbox row, not the broker: a relay that pauses past its lease can still send the
+     * version it claimed after a successor sent newer ones. Fact consumers therefore keep the highest version, and
+     * fact topics retain every version so a rebuild never depends on publication order.
+     */
+    @Test
+    void relayPausedPastItsLeaseResendsAnOlderVersionAfterTheSuccessorPublishedNewerOnes() throws Exception {
+        UUID checkout = UUID.randomUUID();
+        UUID v1 = UUID.randomUUID(), v2 = UUID.randomUUID();
+        tx.executeWithoutResult(
+                s -> {
+                    outbox.enqueue(v1, FACTS, checkout, 1, "booking.facts.v1", "v1");
+                    outbox.enqueue(v2, FACTS, checkout, 2, "booking.facts.v1", "v2");
+                });
+        var sent = new CopyOnWriteArrayList<String>();
+        var paused = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var stalled = recordingPublisher(sent, () -> {
+            paused.countDown();
+            await(resume);
+        });
+        var a = new OutboxRelayWorker(outbox, stalled, 16, Duration.ofMillis(250));
+        var b = new OutboxRelayWorker(outbox, recordingPublisher(sent, () -> {}), 16, Duration.ofMillis(250));
+
+        var first = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> relayA = first.submit(a::relay);
+            assertThat(paused.await(10, TimeUnit.SECONDS)).as("relay A holds v1 mid-send").isTrue();
+            db.update("UPDATE messaging.outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?", v1);
+
+            b.relay();
+            assertThat(sent).as("successor takes over v1, then publishes v2").containsExactly("v1", "v2");
+
+            resume.countDown();
+            relayA.get(10, TimeUnit.SECONDS);
+        } finally {
+            first.shutdownNow();
+        }
+        assertThat(sent).as("the paused relay's stale send lands last").containsExactly("v1", "v2", "v1");
+        assertThat(db.queryForObject(
+                        "SELECT count(*) FROM messaging.outbox WHERE published_at IS NOT NULL AND lease_id IS NULL",
+                        Long.class))
+                .as("both versions acknowledged once, by the lease holder")
+                .isEqualTo(2L);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static KafkaTemplate<String, byte[]> recordingPublisher(List<String> sent, Runnable beforeSend) {
+        KafkaTemplate<String, byte[]> publisher = mock(KafkaTemplate.class);
+        when(publisher.send(anyString(), anyString(), any(byte[].class)))
+                .thenAnswer(
+                        call -> {
+                            beforeSend.run();
+                            sent.add(new String(call.<byte[]>getArgument(2), StandardCharsets.UTF_8));
+                            return CompletableFuture.completedFuture(null);
+                        });
+        return publisher;
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("test never released the paused relay");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     private UUID stage(String stream, UUID aggregate, long sequence) {

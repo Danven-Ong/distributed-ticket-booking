@@ -9,7 +9,7 @@ import java.util.UUID;
  * entities. Each fact is the complete current state of one attempt, so a consumer keeps the highest sequence per key.
  */
 public final class PaymentFactContracts {
-    /** Payment writes, Reporting reads; compacted; key = payment ID. */
+    /** Payment writes, Reporting reads; every version retained; key = payment ID. */
     public static final String TOPIC = "payment.facts.v1";
 
     /** Outbox stream; its per-payment sequence is the fact version. */
@@ -29,7 +29,7 @@ public final class PaymentFactContracts {
      * @param schemaVersion one
      * @param producer always payment
      * @param aggregateType always payment
-     * @param aggregateId payment ID, Kafka key and compaction key
+     * @param aggregateId payment ID and Kafka key
      * @param sequence fact version per payment, starting at one
      * @param correlationId bound checkout ID
      * @param causationId equals messageId

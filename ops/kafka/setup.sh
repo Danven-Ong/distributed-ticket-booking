@@ -11,9 +11,12 @@ args=(--bootstrap-server kafka:9092 --command-config /tmp/admin.properties)
 for topic in catalog.publications.v1 inventory.catalog-results.v1 inventory.commands.v1 inventory.results.v1 payment.commands.v1 payment.results.v1 messaging.quarantine.v1; do
  /opt/kafka/bin/kafka-topics.sh "${args[@]}" --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config retention.ms=604800000
 done
-# Projection facts: complete state per key, compacted so a rebuild can always replay from the beginning.
+# Projection facts: complete state per key. Every version is retained (no compaction, no time or size expiry): relays
+# can duplicate or reorder versions across instances, so consumers keep the highest and a rebuild replays everything.
+# The alter also converts topics created by earlier setups, which used compaction.
 for topic in booking.facts.v1 payment.facts.v1; do
- /opt/kafka/bin/kafka-topics.sh "${args[@]}" --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config cleanup.policy=compact
+ /opt/kafka/bin/kafka-topics.sh "${args[@]}" --create --if-not-exists --topic "$topic" --partitions 3 --replication-factor 1 --config cleanup.policy=delete --config retention.ms=-1 --config retention.bytes=-1
+ /opt/kafka/bin/kafka-configs.sh "${args[@]}" --alter --entity-type topics --entity-name "$topic" --add-config cleanup.policy=delete,retention.ms=-1,retention.bytes=-1
 done
 acl() { /opt/kafka/bin/kafka-acls.sh "${args[@]}" --add "$@"; }
 acl --allow-principal User:booking --operation Write --operation Describe --topic catalog.publications.v1
