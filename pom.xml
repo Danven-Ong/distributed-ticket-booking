@@ -12,6 +12,7 @@
         <module>libs/kafka-messaging</module>
         <module>services/payment-simulator</module>
         <module>services/payment</module>
+        <module>services/reporting</module>
         <module>services/inventory</module>
         <module>services/booking</module>
     </modules>

@@ -4,11 +4,12 @@ $ErrorActionPreference='Stop'
 $probe=@'
 set -euo pipefail
 umask 077
-for user in booking inventory payment; do
+for user in booking inventory payment reporting; do
  case "$user" in
   booking) password="$KAFKA_BOOKING_PASSWORD"; forbidden="inventory.catalog-results.v1 payment.facts.v1"; group=payment-workflows-v1 ;;
   inventory) password="$KAFKA_INVENTORY_PASSWORD"; forbidden="catalog.publications.v1 booking.facts.v1"; group=forbidden-group ;;
   payment) password="$KAFKA_PAYMENT_PASSWORD"; forbidden="payment.commands.v1 booking.facts.v1"; group=booking-payments-v1 ;;
+  reporting) password="$KAFKA_REPORTING_PASSWORD"; forbidden="booking.facts.v1 payment.facts.v1 payment.results.v1 inventory.commands.v1 catalog.publications.v1"; group=payment-workflows-v1 ;;
  esac
  cat > /tmp/acl-probe.properties <<EOF
 bootstrap.servers=localhost:9092
@@ -32,6 +33,17 @@ EOF
  grep -q 'GroupAuthorizationException' /tmp/acl-group.log || { echo "Expected group denial for $user" >&2; exit 1; }
  echo "Verified group $group denied for $user"
 done
+# Reporting reads only facts. Probe a workflow topic with Reporting's own allowed group, so the denial is the topic's.
+# The probe briefly joins that group; a running Reporting instance only rebalances.
+set +e
+timeout 30 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --consumer.config /tmp/acl-probe.properties --topic payment.commands.v1 --group reporting-projections-v1 --max-messages 1 --timeout-ms 10000 > /tmp/acl-read.log 2>&1
+set -e
+grep -q 'TopicAuthorizationException\|Not authorized to access topics' /tmp/acl-read.log || { echo 'Expected payment.commands.v1 read denial for reporting' >&2; cat /tmp/acl-read.log >&2; exit 1; }
+echo "Verified payment.commands.v1 read denied for reporting"
+/opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --command-config /tmp/acl-probe.properties --group reporting-projections-v1 --describe > /tmp/acl-group.log 2>&1 || true
+if grep -q 'GroupAuthorizationException' /tmp/acl-group.log; then echo 'Expected reporting to describe its own group' >&2; exit 1; fi
+echo "Verified reporting can describe reporting-projections-v1"
+rm -f /tmp/acl-read.log
 # Fact topics retain every version: no compaction and no time or size expiry, including topics created by older setups.
 for topic in booking.facts.v1 payment.facts.v1; do
  /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 --command-config /tmp/admin.properties --describe --entity-type topics --entity-name "$topic" > /tmp/acl-config.log

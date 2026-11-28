@@ -1,8 +1,8 @@
 # Distributed Ticket Booking System
 
 A Java/Spring Boot backend for assigned-seat booking with concurrency-safe holds,
-idempotent checkout and recoverable payments. Booking, Payment, Inventory and a
-provider simulator run independently with their own databases.
+idempotent checkout and recoverable payments. Booking, Payment, Inventory, Reporting
+and a provider simulator run independently with their own databases.
 
 ## Capabilities
 
@@ -14,14 +14,16 @@ provider simulator run independently with their own databases.
 - Session authentication, CSRF protection and owner-only booking history.
 - Kafka Catalog publication, asynchronous holds and allocation decisions, with
   frozen snapshots, readiness, durable outboxes, deduplication and quarantine.
+- Independent Reporting projections: Booking and Payment facts applied by version,
+  so duplicates and late older versions never overwrite newer state.
 
 Payments are simulated. Booking coordinates Inventory and Payment over Kafka;
-Payment reconciles with the provider over HTTP. Reporting and cloud deployment are
-planned.
+Payment reconciles with the provider over HTTP. The Reporting read API and rebuild
+are in progress; cloud deployment is planned.
 
 ## Architecture
 
-Target architecture; each service owns its database. Reporting is not built yet.
+Each service owns its database. Nothing depends on Reporting, so its downtime never blocks checkout.
 
 ```mermaid
 flowchart LR

@@ -1,0 +1,48 @@
+spring:
+  application:
+    name: reporting-service
+  datasource:
+    url: ${REPORTING_DB_URL:jdbc:postgresql://localhost:5435/reporting}
+    username: ${REPORTING_DB_USER:reporting}
+    password: ${REPORTING_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 5
+      connection-timeout: 5000
+  flyway:
+    schemas: reporting
+    default-schema: reporting
+    clean-disabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+server:
+  port: ${SERVER_PORT:8084}
+  shutdown: graceful
+  error:
+    include-message: never
+    include-stacktrace: never
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+# Reporting only reads facts; its producer publishes quarantine diagnostics (shared kafka-messaging library keys).
+messaging:
+  enabled: true
+  relay-max-records: 16
+  relay-budget: PT0.25S
+  bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
+  username: reporting
+  password: ${KAFKA_REPORTING_PASSWORD:}
+  security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
+  group: reporting-projections-v1
+reporting:
+  projector:
+    enabled: true

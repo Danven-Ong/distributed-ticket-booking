@@ -22,6 +22,8 @@ jobs:
       KAFKA_BOOKING_PASSWORD: ci-kafka-booking-password
       KAFKA_INVENTORY_PASSWORD: ci-kafka-inventory-password
       KAFKA_PAYMENT_PASSWORD: ci-kafka-payment-password
+      KAFKA_REPORTING_PASSWORD: ci-kafka-reporting-password
+      REPORTING_DB_PASSWORD: ci-reporting-database-only
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +62,7 @@ jobs:
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
           curl --fail http://localhost:8081/health
           curl --fail http://localhost:8082/actuator/health/readiness
+          curl --fail http://localhost:8084/actuator/health/readiness
       - name: Activate fresh Inventory allocator
         shell: pwsh
         run: |

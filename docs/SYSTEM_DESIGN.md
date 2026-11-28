@@ -6,8 +6,9 @@ retries and lost messages without losing financial identities.
 
 **Status:** Catalog publication, holds, allocation, finalization, cancellation,
 payments and refunds run over Kafka. Payment keeps HTTP only to the provider and for
-read-only diagnostics. Reporting, marked *(target)* below, is planned. The
-[API reference](api.md) documents implemented endpoints.
+read-only diagnostics. Reporting projects Booking and Payment facts into its own
+database; its read API and rebuild are in progress. The [API reference](api.md)
+documents implemented endpoints.
 
 Non-goals: real charges, card storage or notifications; partial cancellation,
 transfer or dynamic pricing; editing published Catalog data; production HA on the
@@ -36,7 +37,7 @@ flowchart LR
 | Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
 | Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
 | Payment | Financial attempts, refunds and provider reconciliation | Kafka; provider HTTP; read-only diagnostic HTTP |
-| Reporting *(target)* | Independent, rebuildable business projections | Kafka business facts |
+| Reporting | Independent booking and cash-flow projections; never authorizes work | Kafka facts; writes only quarantine diagnostics |
 | Provider simulator | Idempotent simulated charges and refunds | Authenticated HTTP |
 
 Each process owns its database and migrations. There is no cross-service SQL or
@@ -48,6 +49,7 @@ Essential columns only (`PK` primary key, `FK` local foreign key, `UK` unique ke
 Exact SQL: [Booking](../services/booking/src/main/resources/db/migration),
 [Inventory](../services/inventory/src/main/resources/db/migration),
 [Payment](../services/payment/src/main/resources/db/migration),
+[Reporting](../services/reporting/src/main/resources/db/migration),
 [provider](../services/payment-simulator/src/main/resources/db/simulator).
 
 ### Booking
@@ -206,6 +208,36 @@ erDiagram
     }
 ```
 
+### Reporting
+
+Current state per checkout and payment, each row stamped with its fact version and a
+SHA-256 of the fact bytes. Payments reference checkouts without a foreign key, so a
+payment fact may arrive first.
+
+```mermaid
+erDiagram
+    CHECKOUT_PROJECTION {
+        uuid checkout_id PK
+        uuid occurrence_id
+        varchar resolution
+        bigint version
+        char body_hash
+    }
+    PAYMENT_PROJECTION {
+        uuid payment_id PK
+        uuid checkout_id
+        bigint captured_minor
+        bigint refunded_minor
+        bigint version
+        char body_hash
+    }
+    SOURCE_STATUS {
+        varchar source PK
+        timestamptz last_applied_at
+        timestamptz last_processed_at
+    }
+```
+
 ## Core flows
 
 ### Catalog publication
@@ -354,8 +386,8 @@ SHA-256 over canonical UTF-8 JSON.
 | Hold commands / results | Booking ↔ Inventory | Hold ID |
 | Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
 | Payment commands / results | Booking ↔ Payment | Checkout ID |
-| Checkout facts (`booking.facts.v1`, every version retained) | Booking → projections | Checkout ID |
-| Payment facts (`payment.facts.v1`, every version retained) | Payment → projections | Payment ID |
+| Checkout facts (`booking.facts.v1`, every version retained) | Booking → Reporting | Checkout ID |
+| Payment facts (`payment.facts.v1`, every version retained) | Payment → Reporting | Payment ID |
 
 Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
 correlation/causation and source time. Commands bind owner, terms and related
@@ -387,6 +419,14 @@ pauses past its 30-second lease cannot acknowledge the row, but its send can sti
 land after a successor has published newer versions. Workflow consumers skip such
 duplicates by receipt; fact consumers ignore them by version.
 
+Reporting (group `reporting-projections-v1`) applies each fact in one transaction
+with a version-fenced upsert: a higher version replaces the row, while an older version
+or the exact bytes already stored are ignored and counted. Different bytes at the stored
+version, or a newer version that changes an immutable field (checkout occurrence,
+amount, seats, creation time; payment checkout and amount), are quarantined. Reporting
+uses no receipts or stream positions, because a quarantined version must never block
+the versions after it.
+
 ## Reliability patterns
 
 **Outbox and idempotent consumers.** Each service commits business changes, receipts
@@ -401,8 +441,9 @@ relay. Fact streams listed in `messaging.deferred-streams` are claimed after wor
 messages.
 
 **Quarantine.** Malformed, unsupported or conflicting messages are stored in
-`messaging.quarantine` with raw bytes and source coordinates. Sequence gaps block
-their aggregate rather than advancing. See [message repair](../scripts/README.md#message-repair).
+`messaging.quarantine` with raw bytes and source coordinates. Workflow sequence gaps
+block their aggregate rather than advancing; fact gaps never block.
+See [message repair](../scripts/README.md#message-repair).
 
 **Saga recovery.** Booking reconciles stalled operations with their original IDs:
 up to 24 status queries, then ACTION_REQUIRED. A missing response or NOT_FOUND never

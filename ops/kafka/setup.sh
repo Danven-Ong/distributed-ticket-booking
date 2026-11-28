@@ -34,12 +34,17 @@ acl --allow-principal User:payment --operation Write --operation Describe --topi
 acl --allow-principal User:booking --operation Read --operation Describe --topic payment.results.v1
 acl --allow-principal User:booking --operation Write --operation Describe --topic booking.facts.v1
 acl --allow-principal User:payment --operation Write --operation Describe --topic payment.facts.v1
+# Reporting reads both fact topics in its own group and writes nothing but quarantine diagnostics.
+for topic in booking.facts.v1 payment.facts.v1; do
+ acl --allow-principal User:reporting --operation Read --operation Describe --topic "$topic"
+done
+acl --allow-principal User:reporting --operation Read --group reporting-projections-v1
 acl --allow-principal User:payment --operation Read --group payment-workflows-v1
 acl --allow-principal User:booking --operation Read --group booking-payments-v1
 for user in booking inventory; do
  acl --allow-principal "User:$user" --operation Read --group "$user-catalog-v1"
 done
-for user in booking inventory payment; do
+for user in booking inventory payment reporting; do
  acl --allow-principal "User:$user" --operation IdempotentWrite --cluster
  acl --allow-principal "User:$user" --operation Write --operation Describe --topic messaging.quarantine.v1
 done
