@@ -118,11 +118,10 @@ class SpringKafkaTransportIT {
                                     message.aggregateId());
                         });
         context.register(
-                KafkaConfiguration.class,
+                com.danven.messaging.MessagingAutoConfiguration.class,
                 MessagingRepository.class,
                 MessagingService.class,
-                KafkaMessageListener.class,
-                OutboxRelayWorker.class);
+                KafkaMessageListener.class);
         context.refresh();
     }
 

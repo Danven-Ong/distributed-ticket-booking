@@ -4,6 +4,7 @@ import static com.danven.ticketbooking.messaging.MessageContracts.*;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.messaging.OutboxRelayWorker;
 import com.danven.ticketbooking.catalog.CatalogService;
 import com.danven.ticketbooking.messaging.*;
 

@@ -2,6 +2,9 @@ package com.danven.payment.messaging;
 
 import static com.danven.payment.messaging.PaymentMessageContracts.*;
 
+import com.danven.messaging.OutboxDelivery;
+import com.danven.messaging.OutboxStore;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -18,7 +21,7 @@ import java.util.function.Consumer;
 
 /** Validates envelopes and coordinates atomic receipt/effects/outbox work; SQL belongs to MessagingRepository. */
 @Service
-public class MessagingService {
+public class MessagingService implements OutboxStore {
     static final String COMMAND_STREAM = "booking:checkout";
     static final Set<String> COMMANDS = Set.of("RequestPayment", "RequestRefund", "GetPaymentOperationStatus");
     private final MessagingRepository repository;
@@ -102,9 +105,15 @@ public class MessagingService {
         return message;
     }
 
+    @Override
+    public Map<String, Object> diagnostics() {
+        return repository.diagnostics();
+    }
+
     /**
      * @return one earliest-per-stream message under a 30-second expiring, fenced lease, or null
      */
+    @Override
     public OutboxDelivery claim() {
         return tx.execute(s -> repository.claim(UUID.randomUUID()));
     }
@@ -112,6 +121,7 @@ public class MessagingService {
     /**
      * @param work original lease; obsolete workers cannot acknowledge replacement leases
      */
+    @Override
     public void published(OutboxDelivery work) {
         repository.published(work);
     }
@@ -119,6 +129,7 @@ public class MessagingService {
     /**
      * @param work failed delivery; preserve its identity and defer publication
      */
+    @Override
     public void failed(OutboxDelivery work) {
         repository.failed(work);
     }

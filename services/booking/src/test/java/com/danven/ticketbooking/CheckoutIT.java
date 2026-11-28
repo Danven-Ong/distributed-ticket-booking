@@ -95,9 +95,9 @@ class CheckoutIT {
                 paymentEnvironment(),
                 "/actuator/health/readiness",
                 "--payment.poll-delay-ms=100",
-                "--payment.messaging.relay-delay-ms=50",
-                "--payment.messaging.session-timeout-ms=6000",
-                "--payment.messaging.heartbeat-interval-ms=1000");
+                "--messaging.relay-delay-ms=50",
+                "--messaging.session-timeout-ms=6000",
+                "--messaging.heartbeat-interval-ms=1000");
     }
 
     @DynamicPropertySource

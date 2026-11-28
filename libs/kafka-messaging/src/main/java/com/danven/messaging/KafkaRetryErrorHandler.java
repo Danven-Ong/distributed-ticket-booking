@@ -1,4 +1,4 @@
-package com.danven.payment.messaging;
+package com.danven.messaging;
 
 import org.apache.kafka.clients.consumer.*;
 import org.apache.kafka.common.TopicPartition;

@@ -1,40 +1,35 @@
-package com.danven.inventory.messaging;
+package com.danven.messaging;
 
 import jakarta.annotation.PreDestroy;
 
 import org.slf4j.*;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.concurrent.TimeUnit;
 
-/** Bounded outbox publisher; every send is outside DB locks and keeps the persisted key, bytes and identity. */
-@Component
-@ConditionalOnProperty(name = "messaging.enabled", havingValue = "true")
+/**
+ * Bounded outbox publisher; every send is outside DB locks and keeps the persisted key, bytes and identity. Registered
+ * by {@link MessagingAutoConfiguration}.
+ */
 public class OutboxRelayWorker {
     private static final Logger log = LoggerFactory.getLogger(OutboxRelayWorker.class);
-    private final MessagingService messages;
+    private final OutboxStore messages;
     private final KafkaTemplate<String, byte[]> publisher;
     private final int maxRecords;
     private final long budgetNanos;
     private volatile boolean stopped;
 
     /**
-     * @param messages service-owned claim/fencing transactions
+     * @param messages service-owned outbox claim/fencing transactions
      * @param publisher managed byte publisher
      * @param maxRecords finite claim count per invocation, between 1 and 16
      * @param budget elapsed budget checked between sends; a single bounded send can exceed it
      */
     public OutboxRelayWorker(
-            MessagingService messages,
-            KafkaTemplate<String, byte[]> publisher,
-            @Value("${messaging.relay-max-records:16}") int maxRecords,
-            @Value("${messaging.relay-budget:PT0.25S}") Duration budget) {
+            OutboxStore messages, KafkaTemplate<String, byte[]> publisher, int maxRecords, Duration budget) {
         if (maxRecords < 1
                 || maxRecords > 16
                 || budget.isZero()

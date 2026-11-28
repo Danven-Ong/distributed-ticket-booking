@@ -1,9 +1,10 @@
-package com.danven.ticketbooking.messaging;
+package com.danven.messaging;
 
 import org.apache.kafka.common.serialization.*;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.annotation.*;
+import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.annotation.EnableKafka;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
@@ -15,18 +16,27 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import java.time.Duration;
 import java.util.*;
 
-/** Service-owned byte transport. Database transactions, not Kafka transactions, protect business effects. */
-@Configuration(proxyBeanMethods = false)
+/**
+ * Shared byte transport for every service that sets {@code messaging.enabled=true}. Database transactions, not Kafka
+ * transactions, protect business effects. Each service supplies its own {@link OutboxStore}, listeners, credentials,
+ * group and topics through {@code messaging.*} properties. Ordered before Spring Boot's scheduling and Kafka
+ * auto-configuration so these beans are the ones used.
+ */
+@AutoConfiguration(
+        beforeName = {
+            "org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration",
+            "org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration"
+        })
 @EnableKafka
 @EnableScheduling
 @ConditionalOnProperty(name = "messaging.enabled", havingValue = "true")
-public class KafkaConfiguration {
+public class MessagingAutoConfiguration {
     private final Environment env;
 
     /**
      * @param env service-local connection and scheduling settings
      */
-    public KafkaConfiguration(Environment env) {
+    public MessagingAutoConfiguration(Environment env) {
         this.env = env;
     }
 
@@ -168,10 +178,33 @@ public class KafkaConfiguration {
         settings.setAckMode(ContainerProperties.AckMode.RECORD);
         settings.setSyncCommits(true);
         settings.setSyncCommitTimeout(Duration.ofSeconds(3));
-        // Booking may start before the separate topic/ACL setup job has completed.
+        // A service may start before the separate topic/ACL setup job has completed, or lose permissions briefly.
         settings.setAuthExceptionRetryInterval(Duration.ofSeconds(2));
         settings.setPollTimeout(100);
         settings.setShutdownTimeout(15000);
         return factory;
+    }
+
+    /**
+     * @param outbox service-owned outbox
+     * @param publisher byte publisher
+     * @return bounded relay on the isolated relay scheduler
+     */
+    @Bean
+    public OutboxRelayWorker outboxRelayWorker(OutboxStore outbox, KafkaTemplate<String, byte[]> publisher) {
+        return new OutboxRelayWorker(
+                outbox,
+                publisher,
+                env.getProperty("messaging.relay-max-records", Integer.class, 16),
+                Duration.parse(env.getProperty("messaging.relay-budget", "PT0.25S")));
+    }
+
+    /**
+     * @param outbox service-owned outbox
+     * @return periodic backlog and quarantine logging
+     */
+    @Bean
+    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox) {
+        return new MessagingDiagnosticsWorker(outbox);
     }
 }

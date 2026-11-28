@@ -1,5 +1,7 @@
 package com.danven.payment.messaging;
 
+import com.danven.messaging.OutboxDelivery;
+
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 

@@ -1,4 +1,4 @@
-package com.danven.inventory.messaging;
+package com.danven.messaging;
 
 import java.util.UUID;
 

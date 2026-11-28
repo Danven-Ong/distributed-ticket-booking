@@ -1,29 +1,28 @@
-package com.danven.inventory.messaging;
+package com.danven.messaging;
 
 import org.slf4j.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.stereotype.Component;
 
-/** Bounded-query transport diagnostics; counts include retained poison records, not just unresolved repairs. */
-@Component
-@ConditionalOnProperty(name = "messaging.enabled", havingValue = "true")
+/**
+ * Bounded-query transport diagnostics; counts include retained poison records, not just unresolved repairs. Registered
+ * by {@link MessagingAutoConfiguration}.
+ */
 public class MessagingDiagnosticsWorker {
     private static final Logger log = LoggerFactory.getLogger(MessagingDiagnosticsWorker.class);
-    private final MessagingRepository repository;
+    private final OutboxStore outbox;
 
     /**
-     * @param repository service-owned messaging diagnostics
+     * @param outbox service-owned outbox diagnostics
      */
-    public MessagingDiagnosticsWorker(MessagingRepository repository) {
-        this.repository = repository;
+    public MessagingDiagnosticsWorker(OutboxStore outbox) {
+        this.outbox = outbox;
     }
 
     /** Logs backlog and quarantine every thirty seconds; never changes business or transport state. */
     @Scheduled(fixedDelayString = "${messaging.diagnostics-delay-ms:30000}")
     public void report() {
         try {
-            var status = repository.diagnostics();
+            var status = outbox.diagnostics();
             log.info(
                     "Messaging backlog pending={} oldestAgeSeconds={} retainedQuarantine={}",
                     status.get("pending_count"),

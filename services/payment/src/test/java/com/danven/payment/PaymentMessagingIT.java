@@ -46,10 +46,10 @@ import java.util.concurrent.*;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-            "payment.messaging.security-protocol=PLAINTEXT",
-            "payment.messaging.session-timeout-ms=6000",
-            "payment.messaging.heartbeat-interval-ms=1000",
-            "payment.messaging.relay-delay-ms=50",
+            "messaging.security-protocol=PLAINTEXT",
+            "messaging.session-timeout-ms=6000",
+            "messaging.heartbeat-interval-ms=1000",
+            "messaging.relay-delay-ms=50",
             "payment.worker.enabled=false",
             // Fixed so the test does not depend on a BOOKING_PAYMENT_TOKEN set in the environment (CI sets one).
             "payment.booking-token=booking-payment-local"
@@ -82,7 +82,7 @@ class PaymentMessagingIT {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("payment.messaging.bootstrap", kafka::getBootstrapServers);
+        registry.add("messaging.bootstrap", kafka::getBootstrapServers);
     }
 
     @Autowired JdbcTemplate db;

@@ -1,4 +1,4 @@
-package com.danven.ticketbooking.messaging;
+package com.danven.messaging;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -14,7 +14,7 @@ import java.util.concurrent.*;
 
 /** Publication uncertainty, bounded claims and orderly stop; no broker is replaced in integration acceptance. */
 class OutboxRelayWorkerTest {
-    final MessagingService messages = mock(MessagingService.class);
+    final OutboxStore messages = mock(OutboxStore.class);
 
     @SuppressWarnings("unchecked")
     final KafkaTemplate<String, byte[]> publisher = mock(KafkaTemplate.class);

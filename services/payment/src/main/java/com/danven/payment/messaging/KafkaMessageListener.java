@@ -27,8 +27,8 @@ public class KafkaMessageListener {
      */
     @KafkaListener(
             id = "payment-command-listener",
-            groupId = "${payment.messaging.group}",
-            topics = "${payment.messaging.input-topic}")
+            groupId = "${messaging.group}",
+            topics = "${messaging.input-topic}")
     public void receive(ConsumerRecord<String, byte[]> record) {
         try {
             messages.receive(

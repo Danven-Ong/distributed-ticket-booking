@@ -2,6 +2,9 @@ package com.danven.ticketbooking.messaging;
 
 import static com.danven.ticketbooking.messaging.MessageContracts.*;
 
+import com.danven.messaging.OutboxDelivery;
+import com.danven.messaging.OutboxStore;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -14,7 +17,7 @@ import java.util.function.Supplier;
 
 /** Validates messages and coordinates atomic receipt/effects/outbox work; SQL belongs to MessagingRepository. */
 @Service
-public class MessagingService {
+public class MessagingService implements OutboxStore {
     private final MessagingRepository repository;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -76,9 +79,15 @@ public class MessagingService {
         return id;
     }
 
+    @Override
+    public Map<String, Object> diagnostics() {
+        return repository.diagnostics();
+    }
+
     /**
      * @return one earliest-per-aggregate message under a 30-second expiring, fenced lease, or null
      */
+    @Override
     public OutboxDelivery claim() {
         return tx.execute(s -> repository.claim(UUID.randomUUID()));
     }
@@ -86,6 +95,7 @@ public class MessagingService {
     /**
      * @param work original lease; obsolete workers cannot acknowledge replacement leases
      */
+    @Override
     public void published(OutboxDelivery work) {
         repository.published(work);
     }
@@ -93,6 +103,7 @@ public class MessagingService {
     /**
      * @param work failed delivery; preserve its identity and defer publication
      */
+    @Override
     public void failed(OutboxDelivery work) {
         repository.failed(work);
     }
