@@ -4,7 +4,6 @@ import static com.danven.payment.messaging.PaymentMessageContracts.*;
 
 import com.danven.payment.messaging.MessageHandler;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -18,7 +17,6 @@ import java.util.UUID;
  * so the record is retried.
  */
 @Component
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 class PaymentMessageHandler implements MessageHandler {
     /** Integration principal for Booking; Kafka topic ACLs, not message content, establish this trust. */
     static final String CLIENT = "booking";

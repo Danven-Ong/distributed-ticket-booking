@@ -4,7 +4,6 @@ import jakarta.annotation.PreDestroy;
 
 import org.slf4j.*;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -15,7 +14,6 @@ import java.util.concurrent.TimeUnit;
 
 /** Bounded outbox publisher; every send is outside DB locks and keeps the persisted key, bytes and identity. */
 @Component
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 public class OutboxRelayWorker {
     private static final Logger log = LoggerFactory.getLogger(OutboxRelayWorker.class);
     private final MessagingService messages;

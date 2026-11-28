@@ -4,18 +4,13 @@ import static com.danven.payment.messaging.PaymentMessageContracts.*;
 
 import com.danven.payment.messaging.MessagingService;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
-/**
- * Stages Payment results in the transactional outbox; OutboxRelayWorker publishes them later. Exists only when
- * Payment messaging is enabled, so disabled mode writes no outbox rows.
- */
+/** Stages Payment results in the transactional outbox; OutboxRelayWorker publishes them later. */
 @Component
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 class PaymentResultOutbox {
     private final PaymentRepository repository;
     private final MessagingService messages;

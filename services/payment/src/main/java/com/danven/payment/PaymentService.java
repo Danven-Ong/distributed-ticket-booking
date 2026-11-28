@@ -1,6 +1,5 @@
 package com.danven.payment;
 
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -18,19 +17,19 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Financial decisions and local transaction boundaries. SQL belongs to PaymentRepository; HTTP and Kafka adapters map
- * the same {@link Decision} results to their own responses.
+ * Financial decisions and local transaction boundaries. SQL belongs to PaymentRepository. Booking's commands arrive
+ * only through Kafka (PaymentMessageHandler); HTTP is limited to authenticated read-only diagnostics.
  */
 @Service
 public class PaymentService {
     private final PaymentRepository repository;
     private final Duration budget;
-    private final ObjectProvider<PaymentResultOutbox> results;
+    private final PaymentResultOutbox results;
 
     PaymentService(
             PaymentRepository repository,
             @Value("${payment.recovery-budget:PT2M}") Duration budget,
-            ObjectProvider<PaymentResultOutbox> results) {
+            PaymentResultOutbox results) {
         if (budget.isNegative() || budget.isZero()) {
             throw new IllegalArgumentException("Positive recovery budget required");
         }
@@ -40,27 +39,9 @@ public class PaymentService {
     }
 
     /**
-     * HTTP adapter: persists one intended attempt before contacting the provider. Commands sharing a predecessor
-     * converge. A rejection rolls back every provisional write.
-     *
-     * @param client authenticated integration, never a caller-selected customer
-     * @param checkout external booking checkout identity
-     * @param key stable booking command ID
-     * @param input immutable purchase terms and optional declined predecessor
-     * @return new payment or saved result; replay remains available after expiry
-     * @throws ResponseStatusException 400 for a malformed key; 409 for changed command/purchase binding or an
-     *     ineligible predecessor
-     * @throws DeadlineExpired if new work was not accepted before its deadline
-     */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
-    public Accepted create(String client, UUID checkout, String key, AttemptInput input) {
-        requireKey(key);
-        return accepted(decidePayment(client, checkout, key, input));
-    }
-
-    /**
-     * Decides a payment request inside the caller's transaction without throwing for business rejections, so a
-     * Kafka consumer can commit its receipt and a durable rejection together.
+     * Persists one intended attempt before contacting the provider; commands sharing a predecessor converge. Runs
+     * inside the caller's receipt transaction and returns business rejections, so the receipt and a durable rejection
+     * commit together.
      *
      * @param client authenticated integration
      * @param checkout external checkout identity
@@ -123,25 +104,8 @@ public class PaymentService {
     }
 
     /**
-     * HTTP adapter: accepts a full refund from booking's durable compensation decision; silence never triggers
-     * refunds. A rejection rolls back every provisional write.
-     *
-     * @param client authenticated integration
-     * @param payment payment identity to compensate
-     * @param checkout bound booking checkout identity
-     * @param key durable refund command identity
-     * @return existing/new refund work without waiting for provider HTTP
-     * @throws ResponseStatusException 404 for an unknown payment; 409 for a changed binding or ineligible payment
-     */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
-    public Accepted refund(String client, UUID payment, UUID checkout, String key) {
-        requireKey(key);
-        return accepted(decideRefund(client, payment, checkout, key));
-    }
-
-    /**
-     * Decides a full refund inside the caller's transaction. No hold deadline applies: an owed refund is never
-     * rejected for lateness.
+     * Decides a full refund from Booking's durable compensation decision inside the caller's transaction; silence
+     * never triggers refunds. No hold deadline applies: an owed refund is never rejected for lateness.
      *
      * @param client authenticated integration
      * @param payment payment identity to compensate
@@ -298,26 +262,7 @@ public class PaymentService {
     }
 
     private void stateChanged(String client, UUID payment) {
-        results.ifAvailable(outbox -> outbox.stateChanged(client, payment));
-    }
-
-    private static Accepted accepted(Decision decision) {
-        return switch (decision) {
-            case Accepted accepted -> accepted;
-            case Rejected rejected ->
-                    throw switch (rejected.reason()) {
-                        case "DEADLINE_EXPIRED" -> new DeadlineExpired();
-                        case "PAYMENT_NOT_FOUND" ->
-                                new ResponseStatusException(HttpStatus.NOT_FOUND, rejected.detail());
-                        default -> conflict(rejected.detail());
-                    };
-        };
-    }
-
-    private static void requireKey(String key) {
-        if (key == null || !key.matches("[A-Za-z0-9._:-]{1,128}")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Idempotency-Key");
-        }
+        results.stateChanged(client, payment);
     }
 
     private PaymentRepository.Group group(String client, UUID checkout, boolean lock) {
@@ -326,16 +271,15 @@ public class PaymentService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Checkout not found"));
     }
 
-    private static ResponseStatusException conflict(String detail) {
-        return new ResponseStatusException(HttpStatus.CONFLICT, detail);
-    }
-
-    public record AttemptInput(
-            @jakarta.validation.constraints.PositiveOrZero long amountMinor,
-            @jakarta.validation.constraints.Pattern(regexp = "SGD") @jakarta.validation.constraints.NotNull
-                    String currency,
-            @jakarta.validation.constraints.NotNull Instant holdDeadline,
-            UUID previousPaymentId) {}
+    /**
+     * Purchase terms from a RequestPayment command.
+     *
+     * @param amountMinor nonnegative SGD cents
+     * @param currency SGD
+     * @param holdDeadline original hold deadline
+     * @param previousPaymentId confirmed-declined predecessor, or null
+     */
+    public record AttemptInput(long amountMinor, String currency, Instant holdDeadline, UUID previousPaymentId) {}
 
     /** Result of a financial command decision; infrastructure failures are thrown, never returned. */
     public sealed interface Decision permits Accepted, Rejected {}
@@ -350,17 +294,11 @@ public class PaymentService {
      * Definitive business rejection; nothing was accepted.
      *
      * @param reason stable machine-readable code
-     * @param detail HTTP problem detail, unchanged from the original exception messages
+     * @param detail human-readable diagnostic
      */
     public record Rejected(String reason, String detail) implements Decision {
         static final Rejected COMMAND_BINDING_CHANGED =
                 new Rejected("COMMAND_BINDING_CHANGED", "Command key binding changed");
         static final Rejected DEADLINE_EXPIRED = new Rejected("DEADLINE_EXPIRED", "New payment deadline expired");
-    }
-
-    static class DeadlineExpired extends RuntimeException {
-        DeadlineExpired() {
-            super("New payment deadline expired");
-        }
     }
 }

@@ -13,7 +13,10 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.*;
 import java.util.*;
 
-/** Booking-owned workflow coordination; Inventory owns allocation and Payment owns financial decisions. */
+/**
+ * Booking-owned workflow coordination; Inventory owns allocation and Payment owns financial decisions. Each new
+ * payment request and its RequestPayment command commit together.
+ */
 @Service
 public class CheckoutService {
     private final CheckoutRepository repository;
@@ -21,13 +24,15 @@ public class CheckoutService {
     private final Duration budget;
     private final InventoryServiceClient inventory;
     private final InventoryWorkflowService workflows;
+    private final PaymentCommandOutbox payments;
     private final TransactionTemplate tx;
 
-    public CheckoutService(
+    CheckoutService(
             CheckoutRepository repository,
             HoldRepository holds,
             InventoryServiceClient inventory,
             InventoryWorkflowService workflows,
+            PaymentCommandOutbox payments,
             TransactionTemplate tx,
             @Value("${payment.recovery-budget:PT2M}") Duration budget) {
         if (budget.isNegative() || budget.isZero()) {
@@ -35,6 +40,7 @@ public class CheckoutService {
         }
         this.inventory = inventory;
         this.workflows = workflows;
+        this.payments = payments;
         this.tx = new TransactionTemplate(tx.getTransactionManager());
         this.tx.setTimeout(10);
         this.repository = repository;
@@ -92,7 +98,7 @@ public class CheckoutService {
             }
             id = UUID.randomUUID();
             repository.create(id, owner, hold, amount, prices);
-            repository.newRequest(id, null);
+            payments.requestPayment(repository.newRequest(id, null));
         } else {
             id = existing.orElseThrow();
         }
@@ -144,6 +150,7 @@ public class CheckoutService {
             }
             active(owner, HoldService.response(observation));
             id = repository.newRequest(checkout, previous);
+            payments.requestPayment(id);
         } else {
             id = successor.orElseThrow();
             if (repository.request(checkout, id).isEmpty()) {
@@ -182,14 +189,6 @@ public class CheckoutService {
     }
 
     /**
-     * @return one due booking coordination operation with a crash-recovery lease
-     */
-    @Transactional(timeout = 10)
-    public List<UUID> claim() {
-        return repository.claim();
-    }
-
-    /**
      * @param id leased request
      * @return immutable command snapshot; service revalidates before applying observations
      */
@@ -213,8 +212,8 @@ public class CheckoutService {
 
     /**
      * @param work immutable command snapshot, including generation and phase for stale-result fencing
-     * @param result authenticated payment observation or null for uncertain HTTP
-     * @param deadlineRejected definitive payment API rejection before new-attempt acceptance
+     * @param result authenticated Payment snapshot, or null when no observation is available
+     * @param deadlineRejected definitive Payment rejection (DEADLINE_EXPIRED) before new-attempt acceptance
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
     public void apply(PaymentCommand work, PaymentObservation result, boolean deadlineRejected) {
@@ -246,7 +245,7 @@ public class CheckoutService {
                             && Objects.equals(result.previousPaymentId(), request.previous())
                             && (request.payment() == null || request.payment().equals(result.paymentId()));
             if (!binding) {
-                repository.attention(id, "Payment API purchase binding mismatch");
+                repository.attention(id, "Payment purchase binding mismatch");
                 return;
             }
             if (result.version() < request.version()) {
@@ -292,7 +291,7 @@ public class CheckoutService {
             repository.attention(id, "Booking payment coordination budget exhausted");
         } else {
             repository.backoff(
-                    request, result == null ? "Payment service unavailable or invalid" : "Payment observation pending");
+                    request, result == null ? "Payment observation unavailable" : "Payment observation pending");
         }
     }
 

@@ -38,7 +38,14 @@ class InventoryWorkflowServiceValidationTest {
     final CheckoutRepository checkouts = mock(CheckoutRepository.class);
     final CancellationRepository cancellations = mock(CancellationRepository.class);
     final InventoryWorkflowService service =
-            new InventoryWorkflowService(operations, messages, holds, checkouts, cancellations, new ObjectMapper());
+            new InventoryWorkflowService(
+                    operations,
+                    messages,
+                    holds,
+                    checkouts,
+                    cancellations,
+                    mock(PaymentCommandOutbox.class),
+                    new ObjectMapper());
 
     /** Stored CreateHold intent; the result below matches its routing, Catalog binding and command exactly. */
     static final Allocation COMMAND =

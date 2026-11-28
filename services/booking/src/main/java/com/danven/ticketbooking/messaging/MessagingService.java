@@ -132,31 +132,136 @@ public class MessagingService {
         if (topic != null) {
             validateTopic(message, topic);
         }
+        String source =
+                "occurrence".equals(message.aggregateType())
+                        ? message.producer()
+                        : message.producer() + ":" + message.aggregateType();
+        commit(raw, message.messageId(), source, message.aggregateId(), message.sequence(), () -> effect.accept(message));
+    }
+
+    /**
+     * Queues a Payment command on its own checkout stream inside the caller's business transaction. Payment commands
+     * use a sequence independent of Inventory commands for the same checkout, so neither consumer sees gaps.
+     *
+     * @param type RequestPayment, RequestRefund or GetPaymentOperationStatus
+     * @param operation stable operation ID; RequestPayment/RequestRefund retries reuse it
+     * @param correlation originating workflow, normally the checkout ID
+     * @param occurredAt Booking database time
+     * @param payload command body; its checkout ID routes the message
+     * @return saved message identity
+     */
+    public UUID paymentCommand(
+            String type,
+            UUID operation,
+            UUID correlation,
+            java.time.Instant occurredAt,
+            PaymentMessageContracts.Payload payload) {
+        UUID id = UUID.randomUUID();
+        UUID checkout = payload.checkoutId();
+        long sequence = repository.nextSequence(PAYMENT_STREAM, checkout);
+        var message =
+                new PaymentMessageContracts.Message(
+                        id, operation, type, 1, "booking", "checkout", checkout, sequence, correlation, id, occurredAt,
+                        payload);
+        repository.enqueueWorkflow(
+                id,
+                PAYMENT_STREAM,
+                checkout,
+                sequence,
+                PaymentMessageContracts.COMMAND_TOPIC,
+                json.writeValueAsString(message));
+        return id;
+    }
+
+    /**
+     * Validates a Payment result envelope and topic, then commits receipt, stream position and domain effects in one
+     * transaction.
+     *
+     * @param raw original bytes
+     * @param key checkout UUID routing key
+     * @param topic source topic, or null for direct transaction tests
+     * @param effect domain work in the same transaction
+     * @throws Invalid malformed envelope, unsupported topic/type/producer, or reused identity
+     * @throws Gap missing predecessor; retry without advancing the source offset
+     */
+    public void receivePayment(
+            byte[] raw, String key, String topic, Consumer<PaymentMessageContracts.Message> effect) {
+        PaymentMessageContracts.Message message;
+        try {
+            message = json.readValue(raw, PaymentMessageContracts.Message.class);
+        } catch (RuntimeException e) {
+            throw new Invalid("Invalid message JSON");
+        }
+        validatePaymentEnvelope(message, key);
+        if (topic != null
+                && (!PaymentMessageContracts.RESULT_TOPIC.equals(topic) || !PAYMENT_RESULTS.contains(message.type()))) {
+            throw new Invalid("Message not allowed on source topic");
+        }
+        commit(
+                raw,
+                message.messageId(),
+                "payment:checkout",
+                message.aggregateId(),
+                message.sequence(),
+                () -> effect.accept(message));
+    }
+
+    static final String PAYMENT_STREAM = "payment-checkout";
+    static final Set<String> PAYMENT_RESULTS =
+            Set.of(
+                    "PaymentAccepted",
+                    "PaymentRejected",
+                    "RefundAccepted",
+                    "RefundRejected",
+                    "PaymentStateChanged",
+                    "PaymentOperationStatus");
+
+    /**
+     * @param m parsed Payment result
+     * @param key Kafka routing key
+     * @throws Invalid when any consumed envelope field is missing, wrong or misrouted
+     */
+    public static void validatePaymentEnvelope(PaymentMessageContracts.Message m, String key) {
+        if (m == null
+                || m.messageId() == null
+                || m.operationId() == null
+                || m.type() == null
+                || m.schemaVersion() != 1
+                || !"payment".equals(m.producer())
+                || !"checkout".equals(m.aggregateType())
+                || m.aggregateId() == null
+                || !m.aggregateId().toString().equals(key)
+                || m.sequence() < 1
+                || m.correlationId() == null
+                || m.causationId() == null
+                || m.occurredAt() == null
+                || m.payload() == null) {
+            throw new Invalid("Unsupported or invalid envelope");
+        }
+    }
+
+    private void commit(byte[] raw, UUID messageId, String source, UUID aggregate, long sequence, Runnable effect) {
         tx.executeWithoutResult(
                 s -> {
                     String hash = java.util.HexFormat.of().formatHex(digest(raw));
-                    int inserted = repository.insertReceipt(message.messageId(), hash);
+                    int inserted = repository.insertReceipt(messageId, hash);
                     if (inserted == 0) {
-                        String prior = repository.receiptHash(message.messageId());
+                        String prior = repository.receiptHash(messageId);
                         if (!hash.equals(prior)) {
                             throw new Invalid("Message identity reused with different bytes");
                         }
                         return;
                     }
-                    String source =
-                            "occurrence".equals(message.aggregateType())
-                                    ? message.producer()
-                                    : message.producer() + ":" + message.aggregateType();
-                    repository.initializeStream(source, message.aggregateId());
-                    long prior = repository.lockStream(source, message.aggregateId());
-                    if (message.sequence() > prior + 1) {
+                    repository.initializeStream(source, aggregate);
+                    long prior = repository.lockStream(source, aggregate);
+                    if (sequence > prior + 1) {
                         throw new Gap();
                     }
-                    if (message.sequence() <= prior) {
+                    if (sequence <= prior) {
                         throw new Invalid("Different message reuses an old stream sequence");
                     }
-                    effect.accept(message);
-                    repository.advanceStream(source, message.aggregateId(), message.sequence());
+                    effect.run();
+                    repository.advanceStream(source, aggregate, sequence);
                 });
     }
 

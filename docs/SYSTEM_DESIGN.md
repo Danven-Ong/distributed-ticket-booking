@@ -4,10 +4,9 @@ Customers choose specific seats for a performance. Competing requests must never
 sell the same seat twice, and purchases must complete or recover across crashes,
 retries and lost messages without losing financial identities.
 
-**Status:** Catalog publication, holds, allocation, finalization and cancellation
-run over Kafka between Booking and Inventory. Booking still calls Payment over HTTP.
-Payment's Kafka participant is built and tested but disabled until the financial
-cutover; Booking's side of it and Reporting, marked *(target)* below, are planned. The
+**Status:** Catalog publication, holds, allocation, finalization, cancellation,
+payments and refunds run over Kafka. Payment keeps HTTP only to the provider and for
+read-only diagnostics. Reporting, marked *(target)* below, is planned. The
 [API reference](api.md) documents implemented endpoints.
 
 Non-goals: real charges, card storage or notifications; partial cancellation,
@@ -36,7 +35,7 @@ flowchart LR
 | --- | --- | --- |
 | Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
 | Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
-| Payment | Financial attempts, refunds and provider reconciliation | Booking HTTP; Kafka (disabled until cutover); provider HTTP |
+| Payment | Financial attempts, refunds and provider reconciliation | Kafka; provider HTTP; read-only diagnostic HTTP |
 | Reporting *(target)* | Independent, rebuildable business projections | Kafka business facts |
 | Provider simulator | Idempotent simulated charges and refunds | Authenticated HTTP |
 
@@ -262,9 +261,9 @@ start), and retries never extend it. Live reads return 503 while Inventory is do
 
 ### Checkout and finalization
 
-Payment accepts these commands over Kafka (disabled until cutover); today Booking
-drives Payment over HTTP. Acceptance saves work; capture arrives as a versioned
-`PaymentStateChanged`.
+The payment request and its `RequestPayment` commit together. Acceptance saves work;
+capture arrives as a versioned `PaymentStateChanged`. Booking ignores versions it has
+already applied, so delayed or duplicate results cannot move a checkout backwards.
 
 ```mermaid
 sequenceDiagram
@@ -320,8 +319,8 @@ booking `CONFIRMED`; an unknown result stays `CANCELLING`.
 
 ### Refunds
 
-Payment's refund commands are built but disabled; refunds currently run over HTTP
-with the same identities. An owed refund is never rejected for the hold deadline.
+Booking's refund decision and its `RequestRefund` commit together, keyed by a stable
+refund command ID. An owed refund is never rejected for the hold deadline.
 
 ```mermaid
 sequenceDiagram
@@ -329,9 +328,10 @@ sequenceDiagram
     participant K as Kafka
     participant P as Payment
     participant S as Provider simulator
-    B->>K: Request full refund (saved command)
+    B->>K: RequestRefund (saved command)
     K->>P: Deliver refund command
     P->>P: Save refund against original financial identity
+    P->>K: RefundAccepted (not completion)
     P->>S: Refund or query status (HTTP, stable refund ID)
     S-->>P: Authoritative refund outcome
     P->>P: Commit refund outcome and result outbox
@@ -353,7 +353,7 @@ SHA-256 over canonical UTF-8 JSON.
 | Catalog publication / installation result | Booking ↔ Inventory | Occurrence ID |
 | Hold commands / results | Booking ↔ Inventory | Hold ID |
 | Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
-| Payment commands / results (Payment side built, disabled) | Booking ↔ Payment | Checkout ID |
+| Payment commands / results | Booking ↔ Payment | Checkout ID |
 | Booking and financial facts *(target)* | Booking / Payment → Reporting | Checkout ID |
 
 Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
@@ -365,6 +365,8 @@ Payment saves an outcome for every financial command, including definitive
 rejections, so retries replay it, even after the hold deadline. It emits one
 `PaymentStateChanged` per stored version change, never for unchanged provider polls.
 `GetPaymentOperationStatus` is read-only; absent work is `UNKNOWN`, never a rejection.
+Payment and Inventory commands for one checkout use separate sequences, so neither
+consumer sees gaps from the other's stream.
 
 ## Reliability patterns
 

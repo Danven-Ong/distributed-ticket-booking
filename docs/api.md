@@ -98,16 +98,13 @@ Bearer tokens, not customer sessions, authenticate these endpoints.
 | Inventory :8083, `INVENTORY_READ_TOKEN` | GET `/internal/v1/holds/{id}?owner={accountId}` | Current hold, frozen prices and `asOf` |
 | Inventory :8083, `INVENTORY_READ_TOKEN` | GET `/internal/v1/events/{id}/availability` | Occupancy without customer identities |
 | Inventory :8083, `INVENTORY_READ_TOKEN` | GET `/internal/v1/operations/{id}?owner={accountId}` | Durable decision; 404 means unknown, not rejected |
-| Payment :8082, `BOOKING_PAYMENT_TOKEN` | POST `/internal/v1/checkouts/{id}/attempts` | `{amountMinor,currency,holdDeadline,previousPaymentId}`; 201 new, 200 replay |
-| Payment :8082, `BOOKING_PAYMENT_TOKEN` | GET `/internal/v1/checkouts/{id}` | Current payment and saved purchase binding |
+| Payment :8082, `BOOKING_PAYMENT_TOKEN` | GET `/internal/v1/checkouts/{id}` | Read-only: current payment and saved purchase binding |
 | Payment :8082, `BOOKING_PAYMENT_TOKEN` | GET `/internal/v1/payments/{id}` | Current or historical financial state |
-| Payment :8082, `BOOKING_PAYMENT_TOKEN` | POST `/internal/v1/payments/{id}/refunds` | `{checkoutId}`; 202 new full refund, 200 existing |
 | Payment :8082, `BOOKING_PAYMENT_TOKEN` | GET `/internal/v1/payments/{id}/refund` | Refund state; 404 without refund |
 
 Inventory mutations use [versioned Kafka contracts](../contracts/v1/allocation-message.schema.json).
-Payment also implements [Kafka financial contracts](../contracts/v1/payment-message.schema.json),
-disabled (`PAYMENT_MESSAGING_ENABLED=false`) until the financial cutover; the HTTP
-routes above remain the live path.
+Booking drives Payment only through [Kafka financial contracts](../contracts/v1/payment-message.schema.json).
+Payment's HTTP routes are read-only diagnostics; its former command routes return 404.
 
 ## Provider simulator
 

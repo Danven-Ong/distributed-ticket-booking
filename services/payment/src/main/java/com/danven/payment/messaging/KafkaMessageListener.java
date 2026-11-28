@@ -2,13 +2,11 @@ package com.danven.payment.messaging;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 /** Invokes the receipt/effect/outbox transaction; returning permits Spring to commit the source offset. */
 @Component
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 public class KafkaMessageListener {
     private static final Logger log = LoggerFactory.getLogger(KafkaMessageListener.class);
     private final MessagingService messages;

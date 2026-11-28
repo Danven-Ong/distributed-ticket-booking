@@ -1,13 +1,11 @@
 package com.danven.payment.messaging;
 
 import org.slf4j.*;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /** Bounded-query transport diagnostics; counts include retained poison records, not just unresolved repairs. */
 @Component
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 public class MessagingDiagnosticsWorker {
     private static final Logger log = LoggerFactory.getLogger(MessagingDiagnosticsWorker.class);
     private final MessagingRepository repository;

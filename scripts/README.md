@@ -5,6 +5,7 @@
 | [m4-cutover/export.ps1](m4-cutover/export.ps1) | Read-only Booking/Payment export for the Inventory cutover |
 | [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Build a reviewable Inventory import plan offline (Node.js 24) |
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
+| [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -30,6 +31,26 @@ Before activation, roll back by dropping the `inventory_cutover_fence` triggers 
 setting `booking.inventory_cutover_verified.verified=FALSE`; Inventory stays inactive.
 **Once Inventory accepts writes, restoring the old source alone is unsafe.** Plan a
 verified forward repair instead, and never run both allocators.
+
+## Payment driver cutover
+
+Releases after the Inventory cutover drive Payment only over Kafka. The upgrade is
+a quiesced, one-way switch:
+
+1. Stop customer traffic, then stop the old `app` and `payment` containers. Keep
+   Kafka, the databases, Inventory and the provider running. Take database backups.
+2. Run `payment-cutover-check.ps1 -Mode Snapshot` with the Booking and Payment
+   database containers to record unresolved payment requests and attempts.
+3. Start the new release. Booking V11 marks HTTP-era requests that still owe a
+   command. Payment no longer serves HTTP command routes, so an old Booking binary
+   cannot create a financial effect.
+4. The reconciliation worker re-sends each owed `RequestPayment`/`RequestRefund`
+   with its original ID; Payment converges on the attempt or refund it already has.
+5. Run `-Mode Verify` with the same file. It fails if a command was never sent or a
+   checkout gained more attempts than its never-accepted requests allow.
+
+Before step 3, roll back by restarting the old images. After Kafka work exists,
+roll forward only: restoring old snapshots cannot undo provider effects.
 
 ## Message repair
 

@@ -2,7 +2,6 @@ package com.danven.payment.messaging;
 
 import org.apache.kafka.common.serialization.*;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.*;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.annotation.EnableKafka;
@@ -19,7 +18,6 @@ import java.util.*;
 @Configuration(proxyBeanMethods = false)
 @EnableKafka
 @EnableScheduling
-@ConditionalOnProperty(name = "payment.messaging.enabled", havingValue = "true")
 public class KafkaConfiguration {
     private final Environment env;
 

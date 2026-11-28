@@ -31,6 +31,8 @@ final class InventoryFixture implements AutoCloseable {
                                             "inventory.catalog-results.v1",
                                             "inventory.commands.v1",
                                             "inventory.results.v1",
+                                            "payment.commands.v1",
+                                            "payment.results.v1",
                                             "messaging.quarantine.v1")
                                     .stream()
                                     .map(t -> new NewTopic(t, 3, (short) 1))

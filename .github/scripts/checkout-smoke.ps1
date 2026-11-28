@@ -56,7 +56,7 @@ if($CancelAfterPurchase) {
  $headers['Idempotency-Key']=[guid]::NewGuid().ToString()
  $again=Invoke-RestMethod "$api/bookings/$($status.bookingId)/cancellation" -Method Post -WebSession $browser -Headers $headers
  if($again.id -ne $cancellation.id -or $again.refund.status -ne 'REFUNDED') { throw 'Completed cancellation replay changed its outcome' }
- Write-Output 'Cancellation smoke passed: acknowledged release, stable cancellation identity, preserved membership and completed HTTP refund.'
+ Write-Output 'Cancellation smoke passed: acknowledged release, stable cancellation identity, preserved membership and completed Kafka refund.'
 }
 Invoke-RestMethod "$api/auth/logout" -Method Post -WebSession $browser -Headers $headers | Out-Null
-Write-Output 'Checkout smoke passed: durable replay, Booking -> Inventory allocation, HTTP Payment/provider recovery, acknowledged finalization and unchanged deadline.'
+Write-Output 'Checkout smoke passed: durable replay, Booking -> Inventory allocation, Booking -> Payment over Kafka with provider recovery, acknowledged finalization and unchanged deadline.'

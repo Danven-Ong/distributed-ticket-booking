@@ -6,7 +6,7 @@ import org.springframework.stereotype.Repository;
 import java.time.*;
 import java.util.*;
 
-/** Booking-only SQL. Financial state here is an observation received through the payment API. */
+/** Booking-only SQL. Financial state here is an observation received from Payment over Kafka. */
 @Repository
 class CheckoutRepository {
     private final JdbcClient jdbc;
@@ -134,8 +134,44 @@ class CheckoutRepository {
                                         r.getObject("refund_id", UUID.class),
                                         r.getObject("phase_started_at", OffsetDateTime.class).toInstant(),
                                         r.getInt("poll_count"),
-                                        r.getLong("generation")))
+                                        r.getLong("generation"),
+                                        r.getObject("payment_sent_at") != null,
+                                        r.getObject("refund_sent_at") != null))
                 .optional();
+    }
+
+    /** @return the request whose refund command has this operation ID */
+    Optional<UUID> byRefundCommand(UUID command) {
+        return jdbc.sql("SELECT id FROM booking.payment_request WHERE refund_command_id=:id")
+                .param("id", command)
+                .query(UUID.class)
+                .optional();
+    }
+
+    /** @return the request already bound to this Payment-owned attempt */
+    Optional<UUID> byPayment(UUID payment) {
+        return jdbc.sql("SELECT id FROM booking.payment_request WHERE payment_id=:id")
+                .param("id", payment)
+                .query(UUID.class)
+                .optional();
+    }
+
+    /** Records that the RequestPayment command is in the outbox; the first status query waits five seconds. */
+    void paymentSent(UUID request) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET payment_sent_at=clock_timestamp(),"
+                                + "next_poll_at=clock_timestamp()+interval '5 seconds' WHERE id=:id")
+                .param("id", request)
+                .update();
+    }
+
+    /** Records that the RequestRefund command is in the outbox; the first status query waits five seconds. */
+    void refundSent(UUID request) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET refund_sent_at=clock_timestamp(),"
+                                + "next_poll_at=clock_timestamp()+interval '5 seconds' WHERE id=:id")
+                .param("id", request)
+                .update();
     }
 
     Optional<UUID> booking(UUID checkout) {
@@ -252,7 +288,8 @@ class CheckoutRepository {
         jdbc.sql(
                         "UPDATE booking.payment_request SET phase=:phase"
                                 + (reset
-                                        ? ",phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0"
+                                        ? ",phase_started_at=clock_timestamp(),"
+                                                + "next_poll_at=clock_timestamp()+interval '5 seconds',poll_count=0"
                                         : "")
                                 + " WHERE id=:id")
                 .param("phase", phase)
@@ -286,11 +323,12 @@ class CheckoutRepository {
                 .update();
     }
 
+    /** @return up to 16 aged requests, each pushed five seconds ahead and counted as one status query */
     List<UUID> claim() {
         return jdbc.sql(
                         """
                 WITH due AS (SELECT id FROM booking.payment_request WHERE phase NOT IN ('DONE','INVENTORY') AND NOT action_required
-                  AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                  AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at LIMIT 16 FOR UPDATE SKIP LOCKED)
                 UPDATE booking.payment_request r SET poll_count=poll_count+1,next_poll_at=clock_timestamp()+interval '5 seconds'
                 FROM due WHERE r.id=due.id RETURNING r.id
                 """)
@@ -329,7 +367,9 @@ class CheckoutRepository {
             UUID refund,
             Instant phaseStarted,
             int polls,
-            long generation) {
+            long generation,
+            boolean paymentSent,
+            boolean refundSent) {
         CheckoutResponse.PaymentRequest view() {
             return new CheckoutResponse.PaymentRequest(
                     id, previous, payment, phase, status, version, observedAt, attention || paymentAttention, refund);

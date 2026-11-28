@@ -36,19 +36,20 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ticket_booking}
       DB_USER: ${POSTGRES_USER:-ticket_booking}
       DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-      PAYMENT_URL: http://payment:8082
       INVENTORY_URL: http://inventory:8083
       INVENTORY_READ_TOKEN: ${INVENTORY_READ_TOKEN:?Set INVENTORY_READ_TOKEN}
       MESSAGING_ENABLED: 'true'
       KAFKA_BOOTSTRAP: kafka:9092
       KAFKA_BOOKING_PASSWORD: ${KAFKA_BOOKING_PASSWORD:?Set KAFKA_BOOKING_PASSWORD}
       CATALOG_OPERATOR_TOKEN: ${CATALOG_OPERATOR_TOKEN:?Set CATALOG_OPERATOR_TOKEN}
-      BOOKING_PAYMENT_TOKEN: ${BOOKING_PAYMENT_TOKEN:-booking-payment-local}
     ports:
       - "127.0.0.1:${APP_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy
+      # Booking subscribes to Kafka at startup; topics and ACLs must exist first.
+      kafka-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health/readiness"]
       interval: 10s
@@ -121,13 +122,15 @@ services:
       BOOKING_PAYMENT_TOKEN: ${BOOKING_PAYMENT_TOKEN:-booking-payment-local}
       PROVIDER_URL: http://simulator:8081
       PROVIDER_TOKEN: ${SIMULATOR_TOKEN:-local-simulator-only}
-      # Kafka financial ingress stays disabled until the stage C financial-driver cutover.
-      PAYMENT_MESSAGING_ENABLED: 'false'
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_PAYMENT_PASSWORD: ${KAFKA_PAYMENT_PASSWORD:?Set KAFKA_PAYMENT_PASSWORD}
     ports:
       - "127.0.0.1:${PAYMENT_PORT:-8082}:8082"
     depends_on:
       payment-db:
         condition: service_healthy
+      kafka-setup:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8082/actuator/health/readiness"]
       interval: 5s

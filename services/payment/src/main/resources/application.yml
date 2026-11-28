@@ -39,9 +39,7 @@ payment:
   provider-token: ${PROVIDER_TOKEN:local-simulator-only}
   recovery-budget: PT2M
   poll-delay-ms: 500
-  # Kafka financial ingress stays off until the exclusive financial-driver cutover; HTTP remains the live path.
   messaging:
-    enabled: ${PAYMENT_MESSAGING_ENABLED:false}
     relay-max-records: 16
     relay-budget: PT0.25S
     bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}

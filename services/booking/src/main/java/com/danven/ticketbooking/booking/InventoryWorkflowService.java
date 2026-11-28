@@ -11,7 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.util.*;
 
-/** Booking's durable Inventory coordination. Payment remains driven exclusively through its existing HTTP worker. */
+/** Booking's durable Inventory coordination; finalization rejection and accepted cancellation queue a refund. */
 @Service
 public class InventoryWorkflowService implements MessageHandler {
     private final InventoryWorkflowRepository operations;
@@ -19,6 +19,7 @@ public class InventoryWorkflowService implements MessageHandler {
     private final HoldRepository holds;
     private final CheckoutRepository checkouts;
     private final CancellationRepository cancellations;
+    private final PaymentCommandOutbox payments;
     private final ObjectMapper json;
 
     public InventoryWorkflowService(
@@ -27,12 +28,14 @@ public class InventoryWorkflowService implements MessageHandler {
             HoldRepository holds,
             CheckoutRepository checkouts,
             CancellationRepository cancellations,
+            PaymentCommandOutbox payments,
             ObjectMapper json) {
         this.operations = operations;
         this.messages = messages;
         this.holds = holds;
         this.checkouts = checkouts;
         this.cancellations = cancellations;
+        this.payments = payments;
         this.json = json;
     }
 
@@ -209,14 +212,14 @@ public class InventoryWorkflowService implements MessageHandler {
                     checkouts.phase(request.id(), "DONE", false);
                 } else {
                     checkouts.resolution(checkout.id(), "REFUND_REQUIRED");
-                    checkouts.refund(request.id());
+                    payments.startRefund(request.id());
                 }
             }
             case "CancelAllocation" -> {
                 if (accepted) {
                     cancellations.cancel(c.bookingId(), a.decidedAt(), op.id());
                     checkouts.resolution(checkout.id(), "CANCELLED");
-                    checkouts.refund(checkout.current());
+                    payments.startRefund(checkout.current());
                 }
             }
             default -> throw new Invalid("Unknown Inventory operation kind");

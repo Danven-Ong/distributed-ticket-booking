@@ -45,7 +45,6 @@ import java.util.concurrent.*;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-            "payment.messaging.enabled=true",
             "payment.messaging.security-protocol=PLAINTEXT",
             "payment.messaging.session-timeout-ms=6000",
             "payment.messaging.heartbeat-interval-ms=1000",
@@ -255,11 +254,9 @@ class PaymentMessagingIT {
         UUID payment = awaitResult(checkout, "PaymentAccepted").payload().paymentId();
         send(requestPayment(checkout, rejected, 800, deadline, UUID.randomUUID()));
         awaitResult(checkout, "PaymentRejected");
-        // Work created through the HTTP adapter is visible to status queries under the same key.
+        // Work created by the retired HTTP driver before cutover is visible to status queries under the same key.
         UUID httpCheckout = UUID.randomUUID(), httpKey = UUID.randomUUID();
-        var created = http("POST", "/internal/v1/checkouts/" + httpCheckout + "/attempts", httpKey,
-                "{\"amountMinor\":100,\"currency\":\"SGD\",\"holdDeadline\":\"" + inMinutes(5) + "\"}");
-        assertThat(created.statusCode()).isEqualTo(201);
+        legacyAttempt(httpCheckout, httpKey, 100, inMinutes(5));
 
         var before = financialRowCounts();
         UUID unknown = UUID.randomUUID();
@@ -408,22 +405,15 @@ class PaymentMessagingIT {
                 task.get(20, TimeUnit.SECONDS);
             }
 
-            // Same operation through Kafka and HTTP at once converges on one attempt.
+            // A migrated HTTP-era attempt and its later Kafka command (same operation ID) converge on one attempt.
             UUID shared = UUID.randomUUID(), other = UUID.randomUUID();
             var deadline = inMinutes(5);
-            byte[] kafkaCommand = requestPayment(other, shared, 250, deadline, null).getBytes();
-            var kafkaSide = pool.submit(() -> {
-                start.await();
-                messages.receive(kafkaCommand, other.toString(), "booking", COMMAND_TOPIC, handler::apply);
-                return null;
-            });
-            var httpSide = pool.submit(() -> http("POST", "/internal/v1/checkouts/" + other + "/attempts", shared,
-                    "{\"amountMinor\":250,\"currency\":\"SGD\",\"holdDeadline\":\"" + deadline + "\"}"));
-            kafkaSide.get(20, TimeUnit.SECONDS);
-            assertThat(httpSide.get(20, TimeUnit.SECONDS).statusCode()).isIn(200, 201);
+            UUID legacy = legacyAttempt(other, shared, 250, deadline);
+            send(requestPayment(other, shared, 250, deadline, null));
+            assertThat(awaitResult(other, "PaymentAccepted").payload().paymentId()).isEqualTo(legacy);
             assertThat(count("payment.attempt WHERE checkout_id=?", other)).isEqualTo(1);
             assertThat(db.queryForObject("SELECT payment_id FROM payment.operation WHERE id=?", UUID.class, shared))
-                    .isEqualTo(db.queryForObject("SELECT id FROM payment.attempt WHERE checkout_id=?", UUID.class, other));
+                    .isEqualTo(legacy);
         } finally {
             pool.shutdownNow();
         }
@@ -435,12 +425,10 @@ class PaymentMessagingIT {
     @Test
     void l_stateChangeAndOutboxCommitAtomically() throws Exception {
         UUID checkout = UUID.randomUUID();
-        var created = http("POST", "/internal/v1/checkouts/" + checkout + "/attempts", UUID.randomUUID(),
-                "{\"amountMinor\":150,\"currency\":\"SGD\",\"holdDeadline\":\"" + inMinutes(5) + "\"}");
-        assertThat(created.statusCode()).isEqualTo(201);
-        UUID payment = db.queryForObject("SELECT id FROM payment.attempt WHERE checkout_id=?", UUID.class, checkout);
+        send(requestPayment(checkout, UUID.randomUUID(), 150, inMinutes(5), null));
+        UUID payment = awaitResult(checkout, "PaymentAccepted").payload().paymentId();
         var work = payments.work(payment);
-        db.execute("ALTER TABLE messaging.outbox ADD CONSTRAINT injected_outbox CHECK (aggregate_id <> '" + checkout + "')");
+        db.execute("ALTER TABLE messaging.outbox ADD CONSTRAINT injected_outbox CHECK (aggregate_id <> '" + checkout + "') NOT VALID");
         try {
             assertThatThrownBy(() -> payments.apply(work, observation(payment, 150, "SUCCEEDED")))
                     .isInstanceOf(org.springframework.dao.DataAccessException.class);
@@ -451,11 +439,49 @@ class PaymentMessagingIT {
         }
         payments.apply(work, observation(payment, 150, "SUCCEEDED"));
         assertThat(payments.view("booking", payment).version()).isEqualTo(1);
-        assertThat(count("messaging.outbox WHERE aggregate_id=?", checkout)).isEqualTo(1);
+        assertThat(count("messaging.outbox WHERE aggregate_id=? AND body LIKE '%PaymentStateChanged%'", checkout))
+                .isEqualTo(1);
         assertThat(awaitResult(checkout, "PaymentStateChanged").payload().payment().status()).isEqualTo("SUCCEEDED");
     }
 
+    @Test
+    void m_retiredHttpCommandRoutesCannotMoveMoneyAndReadsStayAuthenticated() throws Exception {
+        UUID checkout = UUID.randomUUID();
+        send(requestPayment(checkout, UUID.randomUUID(), 175, inMinutes(5), null));
+        UUID payment = awaitResult(checkout, "PaymentAccepted").payload().paymentId();
+        String terms = "{\"amountMinor\":175,\"currency\":\"SGD\",\"holdDeadline\":\"" + inMinutes(5) + "\"}";
+        assertThat(http("POST", "/internal/v1/checkouts/" + UUID.randomUUID() + "/attempts", UUID.randomUUID(), terms)
+                        .statusCode())
+                .isIn(404, 405);
+        assertThat(http("POST", "/internal/v1/payments/" + payment + "/refunds", UUID.randomUUID(),
+                                "{\"checkoutId\":\"" + checkout + "\"}")
+                        .statusCode())
+                .isIn(404, 405);
+        assertThat(count("payment.refund WHERE payment_id=?", payment)).isZero();
+        assertThat(http("GET", "/internal/v1/payments/" + payment, null, null).statusCode()).isEqualTo(200);
+        assertThat(http("GET", "/internal/v1/checkouts/" + checkout, null, null).statusCode()).isEqualTo(200);
+        var anonymous = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/v1/payments/" + payment))
+                        .build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertThat(anonymous.statusCode()).isEqualTo(401);
+    }
+
     // ---- helpers ----
+
+    /** Seeds an attempt and command binding exactly as the retired HTTP driver stored them before cutover. */
+    UUID legacyAttempt(UUID checkout, UUID key, long amount, Instant deadline) {
+        UUID payment = UUID.randomUUID();
+        var terms = new PaymentService.AttemptInput(amount, "SGD", deadline, null);
+        db.update("INSERT INTO payment.checkout(client_id,checkout_id,amount_minor,currency,hold_deadline)"
+                + " VALUES ('booking',?,?,'SGD',?)", checkout, amount, java.sql.Timestamp.from(deadline));
+        db.update("INSERT INTO payment.attempt(id,client_id,checkout_id) VALUES (?,'booking',?)", payment, checkout);
+        db.update("UPDATE payment.checkout SET current_payment_id=? WHERE checkout_id=?", payment, checkout);
+        db.update("INSERT INTO payment.command(client_id,operation,request_key,binding,payment_id)"
+                        + " VALUES ('booking','ATTEMPT',?,?,?)",
+                key.toString(), PaymentService.paymentBinding(checkout, terms), payment);
+        return payment;
+    }
 
     String requestPayment(UUID checkout, UUID operation, long amount, Instant deadline, UUID previous) {
         return command("RequestPayment", checkout, operation,
