@@ -49,7 +49,9 @@ import java.util.concurrent.*;
             "payment.messaging.session-timeout-ms=6000",
             "payment.messaging.heartbeat-interval-ms=1000",
             "payment.messaging.relay-delay-ms=50",
-            "payment.worker.enabled=false"
+            "payment.worker.enabled=false",
+            // Fixed so the test does not depend on a BOOKING_PAYMENT_TOKEN set in the environment (CI sets one).
+            "payment.booking-token=booking-payment-local"
         })
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class PaymentMessagingIT {
