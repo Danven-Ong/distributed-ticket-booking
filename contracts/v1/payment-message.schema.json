@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Payment commands and results v1",
+  "description": "Booking writes commands to payment.commands.v1; Payment writes results to payment.results.v1. Key = checkout ID.",
+  "type": "object",
+  "required": [
+    "messageId",
+    "operationId",
+    "type",
+    "schemaVersion",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "sequence",
+    "correlationId",
+    "causationId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "messageId": { "type": "string", "format": "uuid" },
+    "operationId": { "type": "string", "format": "uuid" },
+    "type": {
+      "enum": [
+        "RequestPayment",
+        "RequestRefund",
+        "GetPaymentOperationStatus",
+        "PaymentAccepted",
+        "PaymentRejected",
+        "RefundAccepted",
+        "RefundRejected",
+        "PaymentStateChanged",
+        "PaymentOperationStatus"
+      ]
+    },
+    "schemaVersion": { "const": 1 },
+    "producer": { "enum": ["booking", "payment"] },
+    "aggregateType": { "const": "checkout" },
+    "aggregateId": { "type": "string", "format": "uuid" },
+    "sequence": { "type": "integer", "minimum": 1 },
+    "correlationId": { "type": "string", "format": "uuid" },
+    "causationId": { "type": "string", "format": "uuid" },
+    "occurredAt": { "type": "string", "format": "date-time" },
+    "payload": {
+      "type": "object",
+      "required": ["checkoutId"],
+      "properties": {
+        "checkoutId": { "type": "string", "format": "uuid" },
+        "purchase": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/purchase" }] },
+        "paymentId": { "type": ["string", "null"], "format": "uuid" },
+        "targetOperationId": { "type": ["string", "null"], "format": "uuid" },
+        "operationType": { "enum": [null, "RequestPayment", "RequestRefund"] },
+        "outcome": { "enum": [null, "ACCEPTED", "REJECTED", "UNKNOWN"] },
+        "reason": { "type": ["string", "null"] },
+        "payment": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/paymentState" }] },
+        "decidedAt": { "type": ["string", "null"], "format": "date-time" }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "purchase": {
+      "type": "object",
+      "required": ["amountMinor", "currency", "holdDeadline"],
+      "properties": {
+        "amountMinor": { "type": "integer", "minimum": 0 },
+        "currency": { "const": "SGD" },
+        "holdDeadline": { "type": "string", "format": "date-time" },
+        "previousPaymentId": { "type": ["string", "null"], "format": "uuid" }
+      },
+      "additionalProperties": false
+    },
+    "paymentState": {
+      "type": "object",
+      "required": [
+        "paymentId",
+        "checkoutId",
+        "amountMinor",
+        "currency",
+        "holdDeadline",
+        "status",
+        "version",
+        "actionRequired"
+      ],
+      "properties": {
+        "paymentId": { "type": "string", "format": "uuid" },
+        "checkoutId": { "type": "string", "format": "uuid" },
+        "previousPaymentId": { "type": ["string", "null"], "format": "uuid" },
+        "amountMinor": { "type": "integer", "minimum": 0 },
+        "currency": { "const": "SGD" },
+        "holdDeadline": { "type": "string", "format": "date-time" },
+        "status": { "enum": ["PENDING", "DECLINED", "SUCCEEDED", "REFUND_PENDING", "REFUNDED"] },
+        "version": { "type": "integer", "minimum": 0 },
+        "actionRequired": { "type": "boolean" },
+        "attentionReason": { "type": ["string", "null"] },
+        "refundId": { "type": ["string", "null"], "format": "uuid" }
+      },
+      "additionalProperties": false
+    },
+    "commandResultFieldsAbsent": {
+      "properties": {
+        "payload": {
+          "properties": {
+            "operationType": { "type": "null" },
+            "outcome": { "type": "null" },
+            "reason": { "type": "null" },
+            "payment": { "type": "null" },
+            "decidedAt": { "type": "null" }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "enum": ["RequestPayment", "RequestRefund", "GetPaymentOperationStatus"] } } },
+      "then": {
+        "allOf": [{ "$ref": "#/$defs/commandResultFieldsAbsent" }],
+        "properties": { "producer": { "const": "booking" } }
+      },
+      "else": {
+        "properties": {
+          "producer": { "const": "payment" },
+          "payload": { "required": ["outcome", "decidedAt"], "properties": { "decidedAt": { "type": "string" } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "RequestPayment" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["purchase"],
+            "properties": {
+              "purchase": { "$ref": "#/$defs/purchase" },
+              "paymentId": { "type": "null" },
+              "targetOperationId": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "RequestRefund" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["paymentId"],
+            "properties": {
+              "paymentId": { "type": "string" },
+              "purchase": { "type": "null" },
+              "targetOperationId": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "GetPaymentOperationStatus" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["targetOperationId"],
+            "properties": {
+              "targetOperationId": { "type": "string" },
+              "purchase": { "type": "null" },
+              "paymentId": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["PaymentAccepted", "RefundAccepted"] } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["paymentId", "payment"],
+            "properties": {
+              "outcome": { "const": "ACCEPTED" },
+              "reason": { "type": "null" },
+              "payment": { "$ref": "#/$defs/paymentState" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "enum": ["PaymentRejected", "RefundRejected"] } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["reason"],
+            "properties": { "outcome": { "const": "REJECTED" }, "reason": { "type": "string" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "PaymentStateChanged" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["paymentId", "payment"],
+            "properties": { "outcome": { "type": "null" }, "payment": { "$ref": "#/$defs/paymentState" } }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "PaymentOperationStatus" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "required": ["targetOperationId"],
+            "properties": {
+              "targetOperationId": { "type": "string" },
+              "outcome": { "enum": ["ACCEPTED", "REJECTED", "UNKNOWN"] }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "messageId": "00000000-0000-0000-0000-000000000501",
+  "operationId": "00000000-0000-0000-0000-000000000500",
+  "type": "RequestPayment",
+  "schemaVersion": 1,
+  "producer": "booking",
+  "aggregateType": "checkout",
+  "aggregateId": "00000000-0000-0000-0000-000000000401",
+  "sequence": 1,
+  "correlationId": "00000000-0000-0000-0000-000000000401",
+  "causationId": "00000000-0000-0000-0000-000000000501",
+  "occurredAt": "2026-11-27T00:00:00Z",
+  "payload": {
+    "checkoutId": "00000000-0000-0000-0000-000000000401",
+    "purchase": {
+      "amountMinor": 12000,
+      "currency": "SGD",
+      "holdDeadline": "2026-11-27T00:05:00Z",
+      "previousPaymentId": null
+    },
+    "paymentId": null,
+    "targetOperationId": null,
+    "operationType": null,
+    "outcome": null,
+    "reason": null,
+    "payment": null,
+    "decidedAt": null
+  }
+}

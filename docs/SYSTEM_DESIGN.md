@@ -1,0 +1,399 @@
+# System design
+
+Customers choose specific seats for a performance. Competing requests must never
+sell the same seat twice, and purchases must complete or recover across crashes,
+retries and lost messages without losing financial identities.
+
+**Status:** Catalog publication, holds, allocation, finalization, cancellation,
+payments and refunds run over Kafka. Payment keeps HTTP only to the provider and for
+read-only diagnostics. Reporting, marked *(target)* below, is planned. The
+[API reference](api.md) documents implemented endpoints.
+
+Non-goals: real charges, card storage or notifications; partial cancellation,
+transfer or dynamic pricing; editing published Catalog data; production HA on the
+local single-broker stack.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    C[Customer] -->|HTTP| B[Booking saga coordinator]
+    B <-->|Commands and results| K[Kafka]
+    K <-->|Allocation commands and results| I[Inventory]
+    K <-->|Financial commands and results| P[Payment]
+    P <-->|HTTP| S[Provider simulator]
+    K -->|Booking and payment facts| R[Reporting]
+    B -->|Authenticated live reads| I
+    B --> BDB[(Booking DB)]
+    I --> IDB[(Inventory DB)]
+    P --> PDB[(Payment DB)]
+    R --> RDB[(Reporting DB)]
+    S --> SDB[(Provider DB)]
+```
+
+| Component | Responsibility | Transport |
+| --- | --- | --- |
+| Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
+| Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
+| Payment | Financial attempts, refunds and provider reconciliation | Kafka; provider HTTP; read-only diagnostic HTTP |
+| Reporting *(target)* | Independent, rebuildable business projections | Kafka business facts |
+| Provider simulator | Idempotent simulated charges and refunds | Authenticated HTTP |
+
+Each process owns its database and migrations. There is no cross-service SQL or
+shared persistence model; cross-service IDs are references, not foreign keys.
+
+## Data models
+
+Essential columns only (`PK` primary key, `FK` local foreign key, `UK` unique key).
+Exact SQL: [Booking](../services/booking/src/main/resources/db/migration),
+[Inventory](../services/inventory/src/main/resources/db/migration),
+[Payment](../services/payment/src/main/resources/db/migration),
+[provider](../services/payment-simulator/src/main/resources/db/simulator).
+
+### Booking
+
+`hold_id` and `payment_id` reference Inventory and Payment. Purchase membership
+is history, not current seat ownership.
+
+```mermaid
+erDiagram
+    ACCOUNT ||--o{ CHECKOUT : ""
+    OCCURRENCE ||--o{ SEAT : ""
+    OCCURRENCE ||--o| PUBLICATION : ""
+    OCCURRENCE ||--o{ CONFIRMED_BOOKING : ""
+    CHECKOUT ||--|{ CHECKOUT_SEAT : ""
+    CHECKOUT ||--o| CONFIRMED_BOOKING : ""
+    CONFIRMED_BOOKING ||--|{ BOOKED_SEAT : ""
+    SEAT ||--o{ BOOKED_SEAT : ""
+    CONFIRMED_BOOKING ||--o| CANCELLATION : ""
+    CHECKOUT ||--o{ SAGA_OPERATION : ""
+    ACCOUNT {
+        uuid id PK
+        varchar username UK
+    }
+    OCCURRENCE {
+        uuid id PK
+        text title
+        timestamptz starts_at
+    }
+    SEAT {
+        uuid occurrence_id PK,FK
+        uuid id PK
+        varchar label
+        bigint price_minor
+    }
+    PUBLICATION {
+        uuid occurrence_id PK,FK
+        bigint version
+        text content_hash
+        text status
+    }
+    CHECKOUT {
+        uuid id PK
+        uuid owner_id FK
+        uuid hold_id UK
+        bigint amount_minor
+        timestamptz deadline
+    }
+    CHECKOUT_SEAT {
+        uuid checkout_id PK,FK
+        uuid seat_id PK
+        bigint price_minor
+    }
+    CONFIRMED_BOOKING {
+        uuid id PK
+        uuid checkout_id FK,UK
+        uuid occurrence_id FK
+    }
+    BOOKED_SEAT {
+        uuid booking_id PK,FK
+        uuid occurrence_id PK,FK
+        uuid seat_id PK,FK
+    }
+    CANCELLATION {
+        uuid id PK
+        uuid booking_id FK,UK
+        timestamptz cancelled_at
+    }
+    SAGA_OPERATION {
+        uuid operation_id PK
+        uuid checkout_id FK
+        text binding
+        text outcome
+    }
+```
+
+### Inventory
+
+One allocation row per occurrence/seat points to its current hold or purchase
+(nullable, mutually exclusive). Historical membership survives release and resale.
+
+```mermaid
+erDiagram
+    CATALOG ||--o{ HOLD : ""
+    CATALOG ||--o{ ALLOCATION : ""
+    HOLD ||--|{ HOLD_SEAT : ""
+    HOLD ||--o{ PURCHASE_SEAT : ""
+    HOLD_SEAT ||--o| PURCHASE_SEAT : ""
+    HOLD_SEAT o|--o| ALLOCATION : ""
+    PURCHASE_SEAT o|--o| ALLOCATION : ""
+    CATALOG {
+        uuid occurrence_id PK
+        bigint version
+        text content_hash
+    }
+    HOLD {
+        uuid id PK
+        uuid occurrence_id FK
+        uuid owner_id
+        uuid booking_id UK
+        uuid checkout_id UK
+        uuid payment_id UK
+        timestamptz expires_at
+    }
+    HOLD_SEAT {
+        uuid hold_id PK,FK
+        uuid occurrence_id PK,FK
+        uuid seat_id PK
+        bigint price_minor
+    }
+    PURCHASE_SEAT {
+        uuid booking_id PK,FK
+        uuid occurrence_id PK,FK
+        uuid seat_id PK,FK
+        uuid hold_id FK
+    }
+    ALLOCATION {
+        uuid occurrence_id PK,FK
+        uuid seat_id PK,FK
+        uuid hold_id FK
+        uuid booking_id FK
+    }
+    OPERATION {
+        uuid id PK
+        uuid owner_id
+        text kind
+        text binding
+        text result
+    }
+```
+
+### Payment
+
+At most one unresolved attempt per client/checkout; refund status lives on the attempt.
+The provider simulator keeps its own payment ledger.
+
+```mermaid
+erDiagram
+    PAYMENT_CHECKOUT ||--o{ ATTEMPT : ""
+    ATTEMPT ||--o| REFUND : ""
+    PAYMENT_CHECKOUT {
+        text client_id PK
+        uuid checkout_id PK
+        bigint amount_minor
+        timestamptz hold_deadline
+    }
+    ATTEMPT {
+        uuid id PK
+        text client_id FK
+        uuid checkout_id FK
+        uuid previous_payment_id FK,UK
+        varchar status
+    }
+    REFUND {
+        uuid id PK
+        uuid payment_id FK,UK
+    }
+```
+
+## Core flows
+
+### Catalog publication
+
+```mermaid
+sequenceDiagram
+    actor Operator
+    participant B as Booking
+    participant K as Kafka
+    participant I as Inventory
+    Operator->>B: Publish occurrence (bearer HTTP)
+    B->>B: Freeze Catalog and commit publication plus outbox
+    B-->>Operator: 202 with stable status URL
+    B->>K: CatalogPublished
+    K->>I: Deliver snapshot
+    I->>I: Commit receipt, installation and result outbox
+    I->>K: CatalogInstallationResult (version, hash, outcome)
+    K->>B: Deliver installation result
+    B->>B: Commit receipt and matching readiness result
+    Operator->>B: Poll publication status (bearer HTTP)
+    B-->>Operator: PUBLISHING, INVENTORY_READY or REJECTED
+```
+
+Publishing is explicit and freezes the occurrence and seats; there is no edit or
+unpublish. A matching installed version/hash makes the occurrence eligible for holds.
+
+### Holds and live reads
+
+```mermaid
+sequenceDiagram
+    actor Customer
+    participant B as Booking
+    participant K as Kafka
+    participant I as Inventory
+    Customer->>B: Request hold (HTTP, idempotency key)
+    B->>B: Save pending operation and command
+    B-->>Customer: Accepted operation, not a reserved seat
+    B->>K: CreateHold (original timestamp and binding)
+    K->>I: Deliver hold command
+    I->>I: Check installed Catalog binding, command age and seats under lock
+    I->>I: Commit hold or rejection plus result outbox
+    I->>K: HoldAccepted or HoldRejected
+    K->>B: Deliver durable hold result
+    Customer->>B: Read hold or availability (HTTP)
+    B->>I: Authenticated live read
+    I-->>B: State, asOf and Catalog version
+    B-->>Customer: Observed Inventory state
+```
+
+Inventory reserves all 1–6 seats or none. Commands older than 30 seconds are
+rejected. The deadline is set once, at min(decision + 300 s, request + 298 s, event
+start), and retries never extend it. Live reads return 503 while Inventory is down.
+
+### Checkout and finalization
+
+The payment request and its `RequestPayment` commit together. Acceptance saves work;
+capture arrives as a versioned `PaymentStateChanged`. Booking ignores versions it has
+already applied, so delayed or duplicate results cannot move a checkout backwards.
+
+```mermaid
+sequenceDiagram
+    participant B as Booking
+    participant K as Kafka
+    participant P as Payment
+    participant S as Provider simulator
+    participant I as Inventory
+    B->>I: Read owned hold and Catalog binding (HTTP)
+    I-->>B: Authoritative hold observation
+    B->>B: Save purchase terms and payment command
+    B->>K: RequestPayment
+    K->>P: Deliver payment command
+    P->>P: Save attempt and financial identity
+    P->>K: PaymentAccepted
+    K->>B: Deliver acceptance (not capture)
+    P->>S: Charge or query status (HTTP, stable financial ID)
+    S-->>P: Authoritative financial outcome
+    P->>K: PaymentStateChanged (SUCCEEDED)
+    K->>B: Deliver financial success
+    B->>K: FinalizeAllocation
+    K->>I: Deliver finalization command
+    I->>I: Lock and verify owner, hold, seats and deadline
+    I->>I: Commit purchase allocation and accepted result
+    I->>K: FinalizationAccepted
+    K->>B: Deliver accepted result
+    B->>B: Confirm booking
+```
+
+A definitive finalization rejection after payment starts a [refund](#refunds); a
+missing result stays pending and is reconciled. Only a confirmed decline permits
+another payment attempt within the original deadline.
+
+### Cancellation
+
+```mermaid
+sequenceDiagram
+    participant B as Booking
+    participant K as Kafka
+    participant I as Inventory
+    B->>B: Save CANCELLING and cancellation command
+    B->>K: CancelAllocation
+    K->>I: Deliver cancellation command
+    I->>I: Lock original allocation and check event cutoff
+    I->>I: Commit allocation release and accepted result
+    I->>K: CancellationAccepted
+    K->>B: Deliver accepted result
+    B->>B: Commit CANCELLED and refund command
+```
+
+Inventory checks the cutoff under lock using database time. Rejection leaves the
+booking `CONFIRMED`; an unknown result stays `CANCELLING`.
+
+### Refunds
+
+Booking's refund decision and its `RequestRefund` commit together, keyed by a stable
+refund command ID. An owed refund is never rejected for the hold deadline.
+
+```mermaid
+sequenceDiagram
+    participant B as Booking
+    participant K as Kafka
+    participant P as Payment
+    participant S as Provider simulator
+    B->>K: RequestRefund (saved command)
+    K->>P: Deliver refund command
+    P->>P: Save refund against original financial identity
+    P->>K: RefundAccepted (not completion)
+    P->>S: Refund or query status (HTTP, stable refund ID)
+    S-->>P: Authoritative refund outcome
+    P->>P: Commit refund outcome and result outbox
+    P->>K: PaymentStateChanged (REFUNDED)
+    K->>B: Deliver refund result
+    B->>B: Record refund progress
+```
+
+Unknown provider outcomes stay pending and are reconciled with the same identities.
+Refund delay never reverses an accepted cancellation.
+
+## Kafka contracts
+
+Schemas and examples are in [`contracts/v1/`](../contracts/v1). Snapshot hashes are
+SHA-256 over canonical UTF-8 JSON.
+
+| Stream | Producer → consumer | Key |
+| --- | --- | --- |
+| Catalog publication / installation result | Booking ↔ Inventory | Occurrence ID |
+| Hold commands / results | Booking ↔ Inventory | Hold ID |
+| Purchase allocation commands / results | Booking ↔ Inventory | Checkout ID |
+| Payment commands / results | Booking ↔ Payment | Checkout ID |
+| Booking and financial facts *(target)* | Booking / Payment → Reporting | Checkout ID |
+
+Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
+correlation/causation and source time. Commands bind owner, terms and related
+identities; reusing an identity with changed terms is a conflict. Local Kafka has
+one broker and three partitions per topic.
+
+Payment saves an outcome for every financial command, including definitive
+rejections, so retries replay it, even after the hold deadline. It emits one
+`PaymentStateChanged` per stored version change, never for unchanged provider polls.
+`GetPaymentOperationStatus` is read-only; absent work is `UNKNOWN`, never a rejection.
+Payment and Inventory commands for one checkout use separate sequences, so neither
+consumer sees gaps from the other's stream.
+
+## Reliability patterns
+
+**Outbox and idempotent consumers.** Each service commits business changes, receipts
+and outgoing messages in one transaction. Spring Kafka listeners commit the offset
+only after the database commit. A failure pauses and retries only its partition, with
+no skip on exhaustion. A separate relay publishes stored bytes in bounded batches.
+
+**Quarantine.** Malformed, unsupported or conflicting messages are stored in
+`messaging.quarantine` with raw bytes and source coordinates. Sequence gaps block
+their aggregate rather than advancing. See [message repair](../scripts/README.md#message-repair).
+
+**Saga recovery.** Booking reconciles stalled operations with their original IDs:
+up to 24 status queries, then ACTION_REQUIRED. A missing response or NOT_FOUND never
+proves failure, so compensation needs a durable acceptance or definitive rejection.
+Stale results cannot release replacement allocations, and only Payment reconciles
+provider uncertainty.
+
+**Security.** Kafka uses per-service SASL identities and topic/group ACLs on loopback
+ports, unencrypted and unsuitable for Internet use. Service HTTP reads use scoped
+bearer tokens; customer APIs use sessions and CSRF protection.
+
+## Testing
+
+JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
+covering races, duplicates, outages, restarts and migrations. Each service owns its
+focused tests; cross-service scenarios still live in Booking's integration tests and
+are planned to move to a separate `system-tests` module.
+[CI](../.github/workflows/ci.yml) adds container smokes, Kafka ACL checks and
+dependency/image scans. See [verification](../README.md#verification).

@@ -6,7 +6,7 @@ import org.springframework.stereotype.Repository;
 import java.time.*;
 import java.util.*;
 
-/** Booking-only SQL. Financial state here is an observation received through the payment API. */
+/** Booking-only SQL. Financial state here is an observation received from Payment over Kafka. */
 @Repository
 class CheckoutRepository {
     private final JdbcClient jdbc;
@@ -67,14 +67,6 @@ class CheckoutRepository {
                                         r.getObject("current_request_id", UUID.class),
                                         r.getString("resolution")))
                 .optional();
-    }
-
-    List<CheckoutResponse.Price> prices(UUID hold) {
-        return jdbc.sql(
-                        "SELECT s.id,s.price_minor FROM booking.hold_seat h JOIN catalog.seat s ON s.occurrence_id=h.occurrence_id AND s.id=h.seat_id WHERE h.hold_id=:id ORDER BY s.id")
-                .param("id", hold)
-                .query((r, n) -> new CheckoutResponse.Price(r.getObject(1, UUID.class), r.getLong(2)))
-                .list();
     }
 
     void create(UUID id, UUID owner, HoldResponse hold, long amount, List<CheckoutResponse.Price> prices) {
@@ -142,8 +134,44 @@ class CheckoutRepository {
                                         r.getObject("refund_id", UUID.class),
                                         r.getObject("phase_started_at", OffsetDateTime.class).toInstant(),
                                         r.getInt("poll_count"),
-                                        r.getLong("generation")))
+                                        r.getLong("generation"),
+                                        r.getObject("payment_sent_at") != null,
+                                        r.getObject("refund_sent_at") != null))
                 .optional();
+    }
+
+    /** @return the request whose refund command has this operation ID */
+    Optional<UUID> byRefundCommand(UUID command) {
+        return jdbc.sql("SELECT id FROM booking.payment_request WHERE refund_command_id=:id")
+                .param("id", command)
+                .query(UUID.class)
+                .optional();
+    }
+
+    /** @return the request already bound to this Payment-owned attempt */
+    Optional<UUID> byPayment(UUID payment) {
+        return jdbc.sql("SELECT id FROM booking.payment_request WHERE payment_id=:id")
+                .param("id", payment)
+                .query(UUID.class)
+                .optional();
+    }
+
+    /** Records that the RequestPayment command is in the outbox; the first status query waits five seconds. */
+    void paymentSent(UUID request) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET payment_sent_at=clock_timestamp(),"
+                                + "next_poll_at=clock_timestamp()+interval '5 seconds' WHERE id=:id")
+                .param("id", request)
+                .update();
+    }
+
+    /** Records that the RequestRefund command is in the outbox; the first status query waits five seconds. */
+    void refundSent(UUID request) {
+        jdbc.sql(
+                        "UPDATE booking.payment_request SET refund_sent_at=clock_timestamp(),"
+                                + "next_poll_at=clock_timestamp()+interval '5 seconds' WHERE id=:id")
+                .param("id", request)
+                .update();
     }
 
     Optional<UUID> booking(UUID checkout) {
@@ -171,12 +199,35 @@ class CheckoutRepository {
                 status,
                 booking,
                 request.view(),
-                prices);
+                prices,
+                inventoryOperation(row.id()));
+    }
+
+    private CheckoutResponse.InventoryOperation inventoryOperation(UUID checkout) {
+        return jdbc.sql(
+                        "SELECT id,kind,outcome,reason FROM booking.inventory_operation WHERE checkout_id=:id ORDER BY requested_at DESC,id DESC LIMIT 1")
+                .param("id", checkout)
+                .query(
+                        (r, n) ->
+                                new CheckoutResponse.InventoryOperation(
+                                        r.getObject(1, UUID.class), r.getString(2), r.getString(3), r.getString(4)))
+                .optional()
+                .orElse(null);
     }
 
     private String status(Row row, Request request, HoldResponse hold, UUID booking) {
         if (row.resolution().equals("CANCELLED")) {
             return "CANCELLED";
+        }
+        var operation = inventoryOperation(row.id());
+        if (operation != null && operation.status().equals("ACTION_REQUIRED")) {
+            return "ACTION_REQUIRED";
+        }
+        if (operation != null && operation.kind().equals("CancelAllocation") && operation.status().equals("PENDING")) {
+            return "CANCELLING";
+        }
+        if (request.phase().equals("INVENTORY")) {
+            return "FINALIZATION_PENDING";
         }
         if (booking != null) {
             return "CONFIRMED";
@@ -191,27 +242,23 @@ class CheckoutRepository {
             return "REFUNDED".equals(request.status()) ? "REFUNDED" : "REFUND_PENDING";
         }
         if ("DECLINED".equals(request.status())) {
-            return hold.status().equals("ACTIVE") ? "DECLINED" : "EXPIRED";
+            return "DECLINED";
         }
         return "PAYMENT_PENDING";
     }
 
-    /** Caller owns checkout, hold and sorted inventory locks. */
-    void confirm(Row row, HoldResponse hold) {
-        UUID booking = UUID.randomUUID();
+    /** Records Booking history only after an accepted Inventory outcome; no allocation pointers are written. */
+    void confirm(Row row, HoldResponse hold, UUID booking, Instant acceptedAt) {
         jdbc.sql(
-                        "INSERT INTO booking.confirmed_booking(id,checkout_id,hold_id,occurrence_id) VALUES (:id,:checkout,:hold,:event)")
+                        "INSERT INTO booking.confirmed_booking(id,checkout_id,hold_id,occurrence_id,confirmed_at) VALUES (:id,:checkout,:hold,:event,:accepted)")
                 .param("id", booking)
                 .param("checkout", row.id())
                 .param("hold", hold.id())
                 .param("event", hold.occurrenceId())
+                .param("accepted", utc(acceptedAt))
                 .update();
         jdbc.sql(
                         "INSERT INTO booking.booked_seat SELECT :booking,occurrence_id,seat_id FROM booking.hold_seat WHERE hold_id=:hold")
-                .param("booking", booking)
-                .param("hold", hold.id())
-                .update();
-        jdbc.sql("UPDATE booking.seat_inventory SET hold_id=NULL,booking_id=:booking WHERE hold_id=:hold")
                 .param("booking", booking)
                 .param("hold", hold.id())
                 .update();
@@ -241,7 +288,8 @@ class CheckoutRepository {
         jdbc.sql(
                         "UPDATE booking.payment_request SET phase=:phase"
                                 + (reset
-                                        ? ",phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0"
+                                        ? ",phase_started_at=clock_timestamp(),"
+                                                + "next_poll_at=clock_timestamp()+interval '5 seconds',poll_count=0"
                                         : "")
                                 + " WHERE id=:id")
                 .param("phase", phase)
@@ -275,11 +323,18 @@ class CheckoutRepository {
                 .update();
     }
 
+    /**
+     * Locks the checkout before its request, the same order as result application, and skips checkouts another
+     * transaction holds; locking the request first deadlocked with the result listener.
+     *
+     * @return up to 16 aged requests, each pushed five seconds ahead and counted as one status query
+     */
     List<UUID> claim() {
         return jdbc.sql(
                         """
-                WITH due AS (SELECT id FROM booking.payment_request WHERE phase<>'DONE' AND NOT action_required
-                  AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+                WITH due AS (SELECT r.id FROM booking.checkout c JOIN booking.payment_request r ON r.checkout_id=c.id
+                  WHERE r.phase NOT IN ('DONE','INVENTORY') AND NOT r.action_required AND r.next_poll_at<=clock_timestamp()
+                  ORDER BY r.next_poll_at LIMIT 16 FOR UPDATE OF c, r SKIP LOCKED)
                 UPDATE booking.payment_request r SET poll_count=poll_count+1,next_poll_at=clock_timestamp()+interval '5 seconds'
                 FROM due WHERE r.id=due.id RETURNING r.id
                 """)
@@ -318,7 +373,9 @@ class CheckoutRepository {
             UUID refund,
             Instant phaseStarted,
             int polls,
-            long generation) {
+            long generation,
+            boolean paymentSent,
+            boolean refundSent) {
         CheckoutResponse.PaymentRequest view() {
             return new CheckoutResponse.PaymentRequest(
                     id, previous, payment, phase, status, version, observedAt, attention || paymentAttention, refund);

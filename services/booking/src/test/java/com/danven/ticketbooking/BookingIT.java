@@ -3,7 +3,6 @@ package com.danven.ticketbooking;
 import static org.assertj.core.api.Assertions.*;
 
 import com.danven.ticketbooking.booking.CheckoutService;
-import com.danven.ticketbooking.booking.PaymentObservation;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,15 +21,10 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
 
-/**
- * Real HTTP/session and PostgreSQL reads over bookings produced by the existing confirmation
- * transaction.
- */
+/** Real HTTP/session and PostgreSQL reads over explicitly seeded historical purchase fixtures. */
 @ActiveProfiles("demo")
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(
-        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "payment.worker.enabled=false")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "payment.worker.enabled=false")
 class BookingIT {
     @LocalServerPort int port;
     @Autowired JdbcTemplate jdbc;
@@ -45,27 +39,21 @@ class BookingIT {
             var purchase = purchase(alice, 2, true);
             UUID booking = purchase.booking();
             jdbc.update(
-                    "UPDATE catalog.seat SET price_minor=999, label='Changed-' || label WHERE"
-                            + " occurrence_id=?",
+                    "UPDATE catalog.seat SET price_minor=999, label='Changed-' || label WHERE" + " occurrence_id=?",
                     purchase.event());
             var response = alice.get("/api/v1/bookings/" + booking);
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
             var detail = tree(response);
             assertThat(detail.path("id").asText()).isEqualTo(booking.toString());
-            assertThat(detail.path("checkoutId").asText())
-                    .isEqualTo(purchase.checkout().toString());
+            assertThat(detail.path("checkoutId").asText()).isEqualTo(purchase.checkout().toString());
             assertThat(detail.path("holdId").asText()).isEqualTo(purchase.hold().toString());
-            assertThat(detail.path("event").path("id").asText())
-                    .isEqualTo(purchase.event().toString());
+            assertThat(detail.path("event").path("id").asText()).isEqualTo(purchase.event().toString());
             assertThat(detail.path("status").asText()).isEqualTo("CONFIRMED");
             assertThat(detail.path("currency").asText()).isEqualTo("SGD");
             assertThat(detail.path("amountMinor").asLong()).isEqualTo(20100);
             assertThat(detail.path("seats").size()).isEqualTo(2);
-            var saved =
-                    jdbc.queryForMap(
-                            "SELECT confirmed_at FROM booking.confirmed_booking WHERE id=?",
-                            booking);
+            var saved = jdbc.queryForMap("SELECT confirmed_at FROM booking.confirmed_booking WHERE id=?", booking);
             assertThat(Instant.parse(detail.path("confirmedAt").asText()))
                     .isEqualTo(((java.sql.Timestamp) saved.get("confirmed_at")).toInstant());
             long sum = 0;
@@ -109,15 +97,12 @@ class BookingIT {
             var third = purchase(alice, 1, true);
             var other = purchase(bob, 1, true);
             purchase(alice, 1, false); // An unresolved checkout is not a booking.
-            var expected =
-                    new ArrayList<>(List.of(first.booking(), second.booking(), third.booking()));
+            var expected = new ArrayList<>(List.of(first.booking(), second.booking(), third.booking()));
             // UUID strings sort in the same unsigned byte order as PostgreSQL UUIDs.
             expected.sort(Comparator.comparing(UUID::toString).reversed());
             for (UUID id : expected) {
                 jdbc.update(
-                        "UPDATE booking.confirmed_booking SET confirmed_at='9000-01-01T00:00:00Z'"
-                                + " WHERE id=?",
-                        id);
+                        "UPDATE booking.confirmed_booking SET confirmed_at='9000-01-01T00:00:00Z'" + " WHERE id=?", id);
             }
             var response = alice.get("/api/v1/bookings?limit=2");
             assertThat(response.statusCode()).isEqualTo(200);
@@ -128,25 +113,17 @@ class BookingIT {
                 var summary = page.path("items").get(i);
                 assertThat(summary.path("id").asText()).isEqualTo(expected.get(i).toString());
                 var detail = tree(alice.get("/api/v1/bookings/" + expected.get(i)));
-                for (String field :
-                        List.of("confirmedAt", "status", "event", "amountMinor", "currency")) {
+                for (String field : List.of("confirmedAt", "status", "event", "amountMinor", "currency")) {
                     assertThat(summary.path(field)).isEqualTo(detail.path(field));
                 }
-                assertThat(summary.path("seatCount").asInt())
-                        .isEqualTo(detail.path("seats").size());
+                assertThat(summary.path("seatCount").asInt()).isEqualTo(detail.path("seats").size());
             }
             var newer = purchase(alice, 1, true);
             jdbc.update(
-                    "UPDATE booking.confirmed_booking SET confirmed_at='9001-01-01T00:00:00Z' WHERE"
-                            + " id=?",
+                    "UPDATE booking.confirmed_booking SET confirmed_at='9001-01-01T00:00:00Z' WHERE" + " id=?",
                     newer.booking());
-            var next =
-                    tree(
-                            alice.get(
-                                    "/api/v1/bookings?limit=100&cursor="
-                                            + page.path("nextCursor").asText()));
-            assertThat(next.path("items").get(0).path("id").asText())
-                    .isEqualTo(expected.get(2).toString());
+            var next = tree(alice.get("/api/v1/bookings?limit=100&cursor=" + page.path("nextCursor").asText()));
+            assertThat(next.path("items").get(0).path("id").asText()).isEqualTo(expected.get(2).toString());
             for (var item : next.path("items")) {
                 assertThat(item.path("id").asText())
                         .isNotIn(
@@ -158,8 +135,7 @@ class BookingIT {
             assertThat(next.path("nextCursor").isNull()).isTrue();
             // A cursor is merely a position: reusing another owner's cursor never grants their
             // data.
-            var bobPage =
-                    tree(bob.get("/api/v1/bookings?cursor=" + page.path("nextCursor").asText()));
+            var bobPage = tree(bob.get("/api/v1/bookings?cursor=" + page.path("nextCursor").asText()));
             for (var item : bobPage.path("items")) {
                 assertThat(expected).doesNotContain(UUID.fromString(item.path("id").asText()));
             }
@@ -179,10 +155,7 @@ class BookingIT {
                             "cursor=bad!",
                             "cursor=" + cursor("2|2026-01-01T00:00:00Z|" + UUID.randomUUID()),
                             "cursor=" + cursor("1|invalid|" + UUID.randomUUID()),
-                            "cursor="
-                                    + cursor(
-                                            "1|2026-01-01T00:00:00.000000001Z|"
-                                                    + UUID.randomUUID()),
+                            "cursor=" + cursor("1|2026-01-01T00:00:00.000000001Z|" + UUID.randomUUID()),
                             "cursor=" + cursor("1|+10000-01-01T00:00:00Z|" + UUID.randomUUID()),
                             "cursor=" + "a".repeat(257))) {
                 var response = alice.get("/api/v1/bookings?" + query);
@@ -195,17 +168,14 @@ class BookingIT {
                     tree(
                             alice.get(
                                     "/api/v1/bookings?cursor="
-                                            + cursor(
-                                                    "1|0001-01-01T00:00:00Z|00000000-0000-0000-0000-000000000000")));
+                                            + cursor("1|0001-01-01T00:00:00Z|00000000-0000-0000-0000-000000000000")));
             assertThat(empty.path("items").size()).isZero();
             assertThat(empty.path("nextCursor").isNull()).isTrue();
         }
     }
 
     private String cursor(String value) {
-        return Base64.getUrlEncoder()
-                .withoutPadding()
-                .encodeToString(value.getBytes(StandardCharsets.UTF_8));
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
     private Purchase purchase(Browser browser, int seatCount, boolean confirm) throws Exception {
@@ -218,43 +188,60 @@ class BookingIT {
         for (int i = 0; i < seatCount; i++) {
             UUID seat = UUID.randomUUID();
             seats.add(seat);
+            jdbc.update("INSERT INTO catalog.seat VALUES (?, ?, ?, ?)", event, seat, "S" + i, 10000 + i * 100);
+        }
+        // These tests isolate Booking-owned history reads. Workflow execution is verified in
+        // InventoryWorkflowIT/CheckoutIT.
+        UUID owner = jdbc.queryForObject("SELECT id FROM auth.account WHERE username=?", UUID.class, browser.username);
+        UUID hold = UUID.randomUUID(),
+                checkoutId = UUID.randomUUID(),
+                request = UUID.randomUUID(),
+                booking = confirm ? UUID.randomUUID() : null;
+        String membership =
+                seats.stream()
+                        .sorted(Comparator.comparing(UUID::toString))
+                        .map(UUID::toString)
+                        .collect(java.util.stream.Collectors.joining(","));
+        jdbc.update(
+                "INSERT INTO booking.hold(id,owner_id,occurrence_id,idempotency_key,request_seats,created_at,expires_at) VALUES (?,?,?,?,?,clock_timestamp(),clock_timestamp()+interval '5 minutes')",
+                hold,
+                owner,
+                event,
+                UUID.randomUUID().toString(),
+                membership);
+        long amount = 0;
+        for (int n = 0; n < seats.size(); n++) {
+            jdbc.update("INSERT INTO booking.hold_seat VALUES (?,?,?)", hold, event, seats.get(n));
+            amount += 10000 + n * 100;
+        }
+        jdbc.update(
+                "INSERT INTO booking.checkout(id,owner_id,hold_id,amount_minor,currency,deadline,resolution) SELECT ?,owner_id,id,?,'SGD',expires_at,? FROM booking.hold WHERE id=?",
+                checkoutId,
+                amount,
+                confirm ? "CONFIRMED" : "OPEN",
+                hold);
+        for (int n = 0; n < seats.size(); n++) {
+            jdbc.update("INSERT INTO booking.checkout_seat VALUES (?,?,?)", checkoutId, seats.get(n), 10000 + n * 100);
+        }
+        jdbc.update(
+                "INSERT INTO booking.payment_request(id,checkout_id,phase,observed_status,payment_id) VALUES (?,?,?,?,?)",
+                request,
+                checkoutId,
+                confirm ? "DONE" : "HANDOFF",
+                confirm ? "SUCCEEDED" : null,
+                confirm ? UUID.randomUUID() : null);
+        jdbc.update("UPDATE booking.checkout SET current_request_id=? WHERE id=?", request, checkoutId);
+        if (confirm) {
             jdbc.update(
-                    "INSERT INTO catalog.seat VALUES (?, ?, ?, ?)",
-                    event,
-                    seat,
-                    "S" + i,
-                    10000 + i * 100);
+                    "INSERT INTO booking.confirmed_booking(id,checkout_id,hold_id,occurrence_id) VALUES (?,?,?,?)",
+                    booking,
+                    checkoutId,
+                    hold,
+                    event);
+            for (var seat : seats) {
+                jdbc.update("INSERT INTO booking.booked_seat VALUES (?,?,?)", booking, event, seat);
+            }
         }
-        var holdResponse =
-                browser.post("/api/v1/holds", Map.of("occurrenceId", event, "seatIds", seats));
-        assertThat(holdResponse.statusCode()).isEqualTo(201);
-        UUID hold = UUID.fromString(tree(holdResponse).path("id").asText());
-        var checkoutResponse = browser.post("/api/v1/checkouts", Map.of("holdId", hold));
-        assertThat(checkoutResponse.statusCode()).isEqualTo(201);
-        var checkout = tree(checkoutResponse);
-        UUID checkoutId = UUID.fromString(checkout.path("id").asText());
-        if (!confirm) {
-            return new Purchase(event, hold, checkoutId, null);
-        }
-        checkouts.apply(
-                checkouts.work(UUID.fromString(checkout.path("paymentRequest").path("id").asText())),
-                new PaymentObservation(
-                        checkoutId,
-                        UUID.randomUUID(),
-                        null,
-                        checkout.path("amountMinor").asLong(),
-                        "SGD",
-                        Instant.parse(checkout.path("deadline").asText()),
-                        "SUCCEEDED",
-                        1,
-                        false,
-                        null),
-                false);
-        UUID booking =
-                jdbc.queryForObject(
-                        "SELECT id FROM booking.confirmed_booking WHERE checkout_id=?",
-                        UUID.class,
-                        checkoutId);
         return new Purchase(event, hold, checkoutId, booking);
     }
 
@@ -266,12 +253,12 @@ class BookingIT {
 
     private final class Browser implements AutoCloseable {
         final HttpClient client =
-                HttpClient.newBuilder()
-                        .cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL))
-                        .build();
+                HttpClient.newBuilder().cookieHandler(new CookieManager(null, CookiePolicy.ACCEPT_ALL)).build();
         String csrf;
+        final String username;
 
         Browser(String user) throws Exception {
+            this.username = user;
             csrf = tree(get("/api/v1/auth/csrf")).path("token").asText();
             if (user != null) {
                 var login =
@@ -282,16 +269,13 @@ class BookingIT {
                                         HttpRequest.BodyPublishers.ofString(
                                                 "username=" + user + "&password=demo-password"))
                                 .build();
-                assertThat(client.send(login, HttpResponse.BodyHandlers.ofString()).statusCode())
-                        .isEqualTo(200);
+                assertThat(client.send(login, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
                 csrf = tree(get("/api/v1/auth/csrf")).path("token").asText();
             }
         }
 
         HttpResponse<String> get(String path) throws Exception {
-            return client.send(
-                    HttpRequest.newBuilder(uri(path)).GET().build(),
-                    HttpResponse.BodyHandlers.ofString());
+            return client.send(HttpRequest.newBuilder(uri(path)).GET().build(), HttpResponse.BodyHandlers.ofString());
         }
 
         HttpResponse<String> post(String path, Object body) throws Exception {
@@ -300,9 +284,7 @@ class BookingIT {
                             .header("Content-Type", "application/json")
                             .header("X-CSRF-TOKEN", csrf)
                             .header("Idempotency-Key", UUID.randomUUID().toString())
-                            .POST(
-                                    HttpRequest.BodyPublishers.ofString(
-                                            json.writeValueAsString(body)))
+                            .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
         }

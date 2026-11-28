@@ -4,7 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 
 import com.danven.ticketbooking.booking.CheckoutService;
 import com.danven.ticketbooking.booking.PaymentObservation;
-import com.danven.ticketbooking.integrations.payment.*;
+import com.danven.ticketbooking.booking.PaymentWorkflowService;
 
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,6 +16,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.test.context.*;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -31,13 +32,17 @@ import javax.sql.DataSource;
 
 /**
  * Two booking pools, two independent payment JVMs, a provider JVM and three privately credentialed PostgreSQL
- * databases.
+ * databases. Booking and Payment coordinate only over Kafka; Payment's HTTP surface is read-only diagnostics.
  */
 @ActiveProfiles("demo")
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "payment.worker.enabled=false")
+@org.springframework.test.annotation.DirtiesContext(
+        classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.AFTER_CLASS)
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class CheckoutIT {
+    static final InventoryFixture inventory = new InventoryFixture();
+    @Autowired com.danven.ticketbooking.catalog.CatalogService catalog;
     static final PostgreSQLContainer providerDb =
             new PostgreSQLContainer("postgres:18.6-alpine")
                     .withUsername("provider_test")
@@ -76,16 +81,28 @@ class CheckoutIT {
                 "PROVIDER_TOKEN",
                 "provider-secret",
                 "PROVIDER_URL",
-                "http://localhost:" + providerPort);
+                "http://localhost:" + providerPort,
+                "KAFKA_BOOTSTRAP",
+                inventory.kafka.getBootstrapServers(),
+                "KAFKA_SECURITY_PROTOCOL",
+                "PLAINTEXT");
     }
 
     static Process startPayment(int port) throws Exception {
         return ServiceProcesses.start(
-                "payment", port, paymentEnvironment(), "/actuator/health/readiness", "--payment.poll-delay-ms=100");
+                "payment",
+                port,
+                paymentEnvironment(),
+                "/actuator/health/readiness",
+                "--payment.poll-delay-ms=100",
+                "--payment.messaging.relay-delay-ms=50",
+                "--payment.messaging.session-timeout-ms=6000",
+                "--payment.messaging.heartbeat-interval-ms=1000");
     }
 
     @DynamicPropertySource
     static void services(DynamicPropertyRegistry properties) throws Exception {
+        inventory.start(properties);
         providerDb.start();
         paymentDb.start();
         providerPort = ServiceProcesses.port();
@@ -93,8 +110,9 @@ class CheckoutIT {
         otherPaymentPort = ServiceProcesses.port();
         providerProcess = ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
         paymentProcess = startPayment(paymentPort);
-        properties.add("payment.url", () -> "http://localhost:" + paymentPort);
-        properties.add("payment.token", () -> "booking-secret");
+        properties.add("messaging.relay-delay-ms", () -> "50");
+        properties.add("messaging.session-timeout-ms", () -> "6000");
+        properties.add("messaging.heartbeat-interval-ms", () -> "1000");
     }
 
     @LocalServerPort int port;
@@ -102,10 +120,10 @@ class CheckoutIT {
     @Autowired ObjectMapper json;
     @Autowired DataSource source;
     @Autowired CheckoutService service;
-    @Autowired PaymentServiceClient payment;
+    @Autowired PaymentWorkflowService workflow;
+    @Autowired KafkaListenerEndpointRegistry listeners;
     ConfigurableApplicationContext second;
     int secondPort;
-    BookingPaymentRecovery recovery;
     JdbcTemplate ledger, financial;
 
     @BeforeAll
@@ -114,10 +132,10 @@ class CheckoutIT {
                 List.of(
                         "com.danven.payment.PaymentApplication",
                         "com.danven.paymentsimulator.SimulatorApplication",
-                        "com.danven.ticketbooking.integrations.payment.PaymentRecovery",
-                        "com.danven.ticketbooking.integrations.payment.PaymentClient")) {
+                        "com.danven.ticketbooking.integrations.payment.BookingPaymentRecovery",
+                        "com.danven.ticketbooking.integrations.payment.PaymentServiceClient")) {
             assertThatThrownBy(() -> Class.forName(implementation))
-                    .as("Booking must not package service/obsolete implementation; use clean verify")
+                    .as("Booking must not package service/retired HTTP-driver implementation; use clean verify")
                     .isInstanceOf(ClassNotFoundException.class);
         }
         ledger =
@@ -130,9 +148,9 @@ class CheckoutIT {
                                 paymentDb.getJdbcUrl(), paymentDb.getUsername(), paymentDb.getPassword()));
         otherPaymentProcess = startPayment(otherPaymentPort);
         restartBooking();
-        recovery = new BookingPaymentRecovery(service, payment);
     }
 
+    /** A second Booking pool on the same database; the primary context relays and consumes Kafka for both. */
     void restartBooking() throws Exception {
         if (second != null) {
             second.close();
@@ -146,15 +164,16 @@ class CheckoutIT {
                                     "--spring.datasource.url=" + c.getMetaData().getURL(),
                                     "--spring.datasource.username=" + c.getMetaData().getUserName(),
                                     "--spring.datasource.password=test",
-                                    "--payment.worker.enabled=false",
-                                    "--payment.url=http://localhost:" + otherPaymentPort,
-                                    "--payment.token=booking-secret");
+                                    "--inventory.url=http://localhost:" + inventory.port,
+                                    "--inventory.read-token=read-fixture-token",
+                                    "--payment.worker.enabled=false");
             secondPort = ((WebServerApplicationContext) second).getWebServer().getPort();
         }
     }
 
     @AfterAll
     void stop() {
+        inventory.close();
         if (second != null) {
             second.close();
         }
@@ -165,7 +184,21 @@ class CheckoutIT {
 
     @BeforeEach
     void resetFault() throws Exception {
+        // A failed test may exit while it has a process stopped; restore them so failures stay isolated.
+        if (!providerProcess.isAlive()) {
+            providerProcess = ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+        }
+        if (!paymentProcess.isAlive()) {
+            paymentProcess = startPayment(paymentPort);
+        }
+        if (!otherPaymentProcess.isAlive()) {
+            otherPaymentProcess = startPayment(otherPaymentPort);
+        }
         fault("SUCCESS", 0, false, false);
+        var results = listeners.getListenerContainer("payment-result-listener");
+        if (!results.isRunning()) {
+            results.start();
+        }
     }
 
     @Test
@@ -186,9 +219,12 @@ class CheckoutIT {
             var c = tree(created);
             UUID checkout = id(c);
             assertThat(c.path("amountMinor").asLong()).isEqualTo(20000);
-            jdbc.update(
-                    "UPDATE catalog.seat SET price_minor=999 WHERE occurrence_id=(SELECT occurrence_id FROM booking.hold WHERE id=?)",
-                    hold);
+            assertThatThrownBy(
+                            () ->
+                                    jdbc.update(
+                                            "UPDATE catalog.seat SET price_minor=999 WHERE occurrence_id=(SELECT occurrence_id FROM booking.hold WHERE id=?)",
+                                            hold))
+                    .hasMessageContaining("immutable");
             var confirmed = awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(confirmed.path("amountMinor").asLong()).isEqualTo(20000);
             assertThat(confirmed.path("deadline")).isEqualTo(c.path("deadline"));
@@ -212,8 +248,14 @@ class CheckoutIT {
             assertThat(alice.create(hold, key).statusCode()).isEqualTo(200);
             assertThat(alice.create(hold(alice, 1), key).statusCode()).isEqualTo(409);
             expire(hold);
-            assertThat(rehold(bob, hold).statusCode()).isEqualTo(409);
-            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(409);
+            var rejected = rehold(bob, hold);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT outcome FROM booking.inventory_operation WHERE id=?",
+                                    String.class,
+                                    id(tree(rejected))))
+                    .isEqualTo("REJECTED");
+            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(202);
             assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT to_regclass('booking.payment_attempt') IS NULL", Boolean.class))
                     .isTrue();
@@ -247,53 +289,40 @@ class CheckoutIT {
             var paid = awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(paymentId(paid)).isNotIn(p1, p2);
             assertThat(paid.path("deadline")).isEqualTo(c.path("deadline"));
-            assertThat(
-                            financial.queryForObject(
-                                    "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
-                                    Integer.class,
-                                    checkout))
-                    .isEqualTo(3);
+            assertThat(attempts(checkout)).isEqualTo(3);
         }
     }
 
     @Test
-    void concurrentBookingAndDirectPaymentRequestsConvergeAcrossReplicas() throws Exception {
+    void concurrentBookingRequestsConvergeAcrossReplicasAndPaymentRefusesHttpCommands() throws Exception {
         try (var alice = new Browser("alice", port);
                 var replica = new Browser("alice", secondPort)) {
             UUID hold = hold(alice, 1);
+            fault("DECLINE", 0, false, false);
             String shared = key();
             var created = cohort(8, i -> (i % 2 == 0 ? alice : replica).create(hold, i < 4 ? shared : key()));
             assertThat(created.stream().map(r -> id(tree(r))).distinct()).hasSize(1);
             assertThat(created.stream().filter(r -> r.statusCode() == 201).count()).isEqualTo(1);
             UUID checkout = id(tree(created.getFirst()));
-            fault("DECLINE", 0, false, false);
             UUID p1 = paymentId(awaitCheckout(alice, checkout, "DECLINED"));
             String sharedRetry = key();
             var requests =
                     cohort(8, i -> (i % 2 == 0 ? alice : replica).retry(checkout, p1, i < 4 ? sharedRetry : key()));
             assertThat(requests.stream().map(r -> id(tree(r))).distinct()).hasSize(1);
             assertThat(requests.stream().filter(r -> r.statusCode() == 202).count()).isEqualTo(1);
-            var input = attemptInput(checkout, p1);
-            var payments =
-                    cohort(
-                            8,
-                            i ->
-                                    internal(
-                                            i % 2 == 0 ? paymentPort : otherPaymentPort,
-                                            "POST",
-                                            "/checkouts/" + checkout + "/attempts",
-                                            input,
-                                            i < 4 ? sharedRetry : key(),
-                                            true));
-            assertThat(payments.stream().map(r -> tree(r).path("paymentId").asText()).distinct()).hasSize(1);
-            assertThat(payments.stream().filter(r -> r.statusCode() == 201).count()).isEqualTo(1);
+            // The retired HTTP driver routes are gone on every Payment replica: no HTTP path creates money movement.
+            var body = Map.of("amountMinor", 10000, "currency", "SGD", "holdDeadline", Instant.now().plusSeconds(60));
+            for (int target : List.of(paymentPort, otherPaymentPort)) {
+                assertThat(internal(target, "POST", "/checkouts/" + checkout + "/attempts", body, key(), true)
+                                .statusCode())
+                        .isIn(404, 405);
+                assertThat(internal(target, "POST", "/payments/" + p1 + "/refunds", Map.of("checkoutId", checkout),
+                                        key(), true)
+                                .statusCode())
+                        .isIn(404, 405);
+            }
             awaitCheckout(alice, checkout, "CONFIRMED");
-            assertThat(
-                            financial.queryForObject(
-                                    "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
-                                    Integer.class,
-                                    checkout))
-                    .isEqualTo(2);
+            assertThat(attempts(checkout)).isEqualTo(2);
         }
     }
 
@@ -302,8 +331,7 @@ class CheckoutIT {
         try (var alice = new Browser("alice", port)) {
             fault("SUCCESS", 60000, true, false);
             var c = tree(alice.create(hold(alice, 1), key()));
-            UUID checkout = id(c), request = requestId(c);
-            recovery.process(request);
+            UUID checkout = id(c);
             UUID payment = awaitAssigned(alice, checkout);
             awaitProvider(payment, "PENDING");
             assertThat(alice.retry(checkout, payment, key()).statusCode()).isEqualTo(409);
@@ -317,48 +345,44 @@ class CheckoutIT {
             restartBooking();
             ledger.update("UPDATE simulator.payment SET complete_at=clock_timestamp() WHERE id=?", payment);
             forceFinancialDue(payment);
-            var restarted =
-                    new BookingPaymentRecovery(
-                            second.getBean(CheckoutService.class), second.getBean(PaymentServiceClient.class));
-            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (System.nanoTime() < limit && !alice.get(checkout).path("status").asText().equals("CONFIRMED")) {
-                restarted.process(request);
-                Thread.sleep(50);
-            }
-            assertThat(alice.get(checkout).path("status").asText()).isEqualTo("CONFIRMED");
-            assertThat(paymentId(alice.get(checkout))).isEqualTo(payment);
+            assertThat(awaitCheckout(alice, checkout, "CONFIRMED").path("paymentRequest").path("paymentId").asText())
+                    .isEqualTo(payment.toString());
+            assertThat(attempts(checkout)).isEqualTo(1);
         }
     }
 
     @Test
-    void lostPaymentServiceAcceptanceUsesSameCommandAndReleasesLocksBeforeHttp() throws Exception {
-        var committed = new CountDownLatch(1);
-        var proxy = stallAcceptance(paymentPort, committed);
-        try (var alice = new Browser("alice", port);
-                var slow =
-                        new PaymentServiceClient(
-                                json,
-                                URI.create("http://localhost:" + proxy.getAddress().getPort()),
-                                "booking-secret");
-                var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+    void delayedPaymentResultsAreReconciledWithTheOriginalOperation() throws Exception {
+        try (var alice = new Browser("alice", port)) {
             UUID hold = hold(alice, 1);
+            var results = listeners.getListenerContainer("payment-result-listener");
+            results.stop();
             var c = tree(alice.create(hold, key()));
             UUID checkout = id(c), request = requestId(c);
-            var pending = pool.submit(() -> new BookingPaymentRecovery(service, slow).process(request));
-            assertThat(committed.await(6, TimeUnit.SECONDS)).isTrue();
-            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(204);
-            pending.get(8, TimeUnit.SECONDS);
+            awaitCondition(() -> attempts(checkout) == 1);
+            UUID payment = financial.queryForObject(
+                    "SELECT id FROM payment.attempt WHERE checkout_id=?", UUID.class, checkout);
+            awaitFinancial(payment, "SUCCEEDED");
+            // Booking has not seen any result: the payment is unknown to it, so no successor or refund is possible.
             assertThat(alice.get(checkout).path("paymentRequest").path("paymentId").isNull()).isTrue();
             assertThat(alice.retry(checkout, UUID.randomUUID(), key()).statusCode()).isEqualTo(409);
+            assertThat(alice.send("DELETE", "/api/v1/holds/" + hold, null, null, true).statusCode()).isEqualTo(202);
+            jdbc.update("UPDATE booking.payment_request SET next_poll_at=clock_timestamp() WHERE id=?", request);
+            workflow.reconcile();
+            assertThat(jdbc.queryForObject(
+                            "SELECT count(*) FROM messaging.outbox WHERE topic='payment.commands.v1' AND aggregate_id=?"
+                                    + " AND body LIKE '%GetPaymentOperationStatus%'",
+                            Integer.class,
+                            checkout))
+                    .isEqualTo(1);
+            results.start();
+            // Captured money after the hold was released is compensated, never reused for another hold.
             awaitCheckout(alice, checkout, "REFUNDED");
+            assertThat(attempts(checkout)).isEqualTo(1);
             assertThat(
                             financial.queryForObject(
-                                    "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
-                                    Integer.class,
-                                    checkout))
+                                    "SELECT count(*) FROM payment.refund WHERE payment_id=?", Integer.class, payment))
                     .isEqualTo(1);
-        } finally {
-            proxy.stop(0);
         }
     }
 
@@ -369,8 +393,7 @@ class CheckoutIT {
             fault("SUCCESS", 60000, false, true);
             UUID hold = hold(alice, 2);
             var c = tree(alice.create(hold, key()));
-            UUID checkout = id(c), request = requestId(c);
-            recovery.process(request);
+            UUID checkout = id(c);
             UUID payment = awaitAssigned(alice, checkout);
             awaitProvider(payment, "PENDING");
             expire(hold);
@@ -414,26 +437,19 @@ class CheckoutIT {
 
     @Test
     void machineAuthenticationDatabaseIsolationAndImmutableDeclineAreEnforced() throws Exception {
-        UUID checkout = UUID.randomUUID();
-        var input = new LinkedHashMap<String, Object>();
-        input.put("amountMinor", 100);
-        input.put("currency", "SGD");
-        input.put("holdDeadline", Instant.now().plusSeconds(300).toString());
-        assertThat(
-                        internal(paymentPort, "POST", "/checkouts/" + checkout + "/attempts", input, key(), false)
-                                .statusCode())
-                .isEqualTo(401);
-        fault("DECLINE", 0, false, false);
-        String key = key();
-        var accepted = internal(paymentPort, "POST", "/checkouts/" + checkout + "/attempts", input, key, true);
-        assertThat(accepted.statusCode()).isEqualTo(201);
-        UUID payment = UUID.fromString(tree(accepted).path("paymentId").asText());
-        awaitFinancial(payment, "DECLINED");
-        input.put("amountMinor", 101);
-        assertThat(internal(paymentPort, "POST", "/checkouts/" + checkout + "/attempts", input, key, true).statusCode())
-                .isEqualTo(409);
-        assertThatThrownBy(() -> financial.update("UPDATE payment.attempt SET status='SUCCEEDED' WHERE id=?", payment))
-                .hasMessageContaining("Invalid financial transition");
+        try (var alice = new Browser("alice", port)) {
+            assertThat(internal(paymentPort, "GET", "/payments/" + UUID.randomUUID(), null, null, false).statusCode())
+                    .isEqualTo(401);
+            fault("DECLINE", 0, false, false);
+            UUID checkout = id(tree(alice.create(hold(alice, 1), key())));
+            UUID payment = paymentId(awaitCheckout(alice, checkout, "DECLINED"));
+            awaitFinancial(payment, "DECLINED");
+            assertThat(internal(paymentPort, "GET", "/payments/" + payment, null, null, true).statusCode())
+                    .isEqualTo(200);
+            assertThatThrownBy(
+                            () -> financial.update("UPDATE payment.attempt SET status='SUCCEEDED' WHERE id=?", payment))
+                    .hasMessageContaining("Invalid financial transition");
+        }
         try (var connection = source.getConnection()) {
             var foreign =
                     new DriverManagerDataSource(
@@ -442,7 +458,7 @@ class CheckoutIT {
         }
         assertThat(financial.queryForObject("SELECT to_regclass('booking.hold') IS NULL", Boolean.class)).isTrue();
         assertThat(ledger.queryForObject("SELECT to_regclass('payment.attempt') IS NULL", Boolean.class)).isTrue();
-        assertThat(sim("GET", "/payments/" + payment, null, false).statusCode()).isEqualTo(401);
+        assertThat(sim("GET", "/payments/" + UUID.randomUUID(), null, false).statusCode()).isEqualTo(401);
     }
 
     @Test
@@ -453,6 +469,7 @@ class CheckoutIT {
             UUID checkout = id(tree(alice.create(hold, key())));
             var declined = awaitCheckout(alice, checkout, "DECLINED");
             UUID p1 = paymentId(declined), oldRequest = requestId(declined);
+            fault("DECLINE", 0, false, false);
             var r2 = alice.retry(checkout, p1, key());
             UUID next = id(tree(r2));
             service.apply(
@@ -470,7 +487,6 @@ class CheckoutIT {
                             null),
                     false);
             assertThat(requestId(alice.get(checkout))).isEqualTo(next);
-            fault("DECLINE", 0, false, false);
             var d2 = awaitCheckout(alice, checkout, "DECLINED");
             UUID p2 = paymentId(d2);
             expire(hold);
@@ -484,29 +500,26 @@ class CheckoutIT {
             fault("SUCCESS", 60000, false, false);
             var c = tree(alice.create(hold(alice, 1), key()));
             UUID checkout = id(c), request = requestId(c);
-            recovery.process(request);
             UUID payment = awaitAssigned(alice, checkout);
             awaitProvider(payment, "PENDING");
             financial.update(
                     "UPDATE payment.attempt SET phase_started_at=clock_timestamp()-interval '3 minutes',next_poll_at=clock_timestamp() WHERE id=?",
                     payment);
-            awaitCondition(
-                    () ->
-                            financial.queryForObject(
-                                    "SELECT action_required FROM payment.attempt WHERE id=?", Boolean.class, payment));
-            recovery.process(request);
-            assertThat(alice.get(checkout).path("status").asText()).isEqualTo("ACTION_REQUIRED");
-            jdbc.update(
-                    "UPDATE booking.payment_request SET phase_started_at=clock_timestamp()-interval '3 minutes' WHERE id=?",
-                    request);
-            recovery.process(request);
+            // Payment's attention reaches Booking as a versioned PaymentStateChanged.
+            awaitCondition(() -> alice.get(checkout).path("status").asText().equals("ACTION_REQUIRED"));
             assertThat(alice.retry(checkout, payment, key()).statusCode()).isEqualTo(409);
+            // Booking's own budget: after 24 unanswered status queries the request is visible attention.
+            jdbc.update(
+                    "UPDATE booking.payment_request SET poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
+                    request);
+            workflow.reconcile();
+            assertThat(service.work(request).attention()).isTrue();
             ledger.update("UPDATE simulator.payment SET complete_at=clock_timestamp() WHERE id=?", payment);
             financial.update(
                     "UPDATE payment.attempt SET action_required=FALSE,version=version+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
                     payment);
             jdbc.update(
-                    "UPDATE booking.payment_request SET action_required=FALSE,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
+                    "UPDATE booking.payment_request SET action_required=FALSE,payment_attention=FALSE,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
                     request);
             awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(paymentId(alice.get(checkout))).isEqualTo(payment);
@@ -514,45 +527,75 @@ class CheckoutIT {
     }
 
     @Test
+    void reconciliationSkipsCheckoutLockedByResultApplication() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            fault("SUCCESS", 60000, false, false);
+            var c = tree(alice.create(hold(alice, 1), key()));
+            UUID checkout = id(c), request = requestId(c);
+            UUID payment = awaitAssigned(alice, checkout);
+            awaitProvider(payment, "PENDING");
+            try (var blocker = source.getConnection()) {
+                // Holds the checkout lock the way result application does before touching the request.
+                blocker.setAutoCommit(false);
+                try (var lock = blocker.prepareStatement("SELECT id FROM booking.checkout WHERE id=? FOR UPDATE")) {
+                    lock.setObject(1, checkout);
+                    lock.executeQuery().close();
+                }
+                jdbc.update(
+                        "UPDATE booking.payment_request SET poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
+                        request);
+                // Claiming the request first would wait on the checkout lock (the CI deadlock); it must skip instead.
+                CompletableFuture.runAsync(workflow::reconcile).get(3, TimeUnit.SECONDS);
+                assertThat(service.work(request).attention()).isFalse();
+                assertThat(jdbc.queryForObject(
+                                "SELECT poll_count FROM booking.payment_request WHERE id=?", Integer.class, request))
+                        .isEqualTo(24);
+                blocker.rollback();
+            }
+            workflow.reconcile();
+            assertThat(service.work(request).attention()).isTrue();
+            ledger.update("UPDATE simulator.payment SET complete_at=clock_timestamp() WHERE id=?", payment);
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=FALSE,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
+                    request);
+            awaitCheckout(alice, checkout, "CONFIRMED");
+        }
+    }
+
+    @Test
     void confirmationRechecksDatabaseTimeAfterInventoryWait() throws Exception {
         try (var alice = new Browser("alice", port)) {
             UUID hold = hold(alice, 1);
-            var c = tree(alice.create(hold, key()));
-            UUID checkout = id(c), request = requestId(c);
-            recovery.process(request);
-            UUID payment = awaitAssigned(alice, checkout);
-            awaitFinancial(payment, "SUCCEEDED");
-            var observed =
-                    json.readValue(
-                            internal(paymentPort, "GET", "/payments/" + payment, null, null, true).body(),
-                            PaymentObservation.class);
+            inventory.sql.update(
+                    "UPDATE inventory.hold SET expires_at=clock_timestamp()+interval '4 seconds' WHERE id=?", hold);
             jdbc.update(
-                    "UPDATE booking.hold SET expires_at=clock_timestamp()+interval '700 milliseconds' WHERE id=?",
+                    "UPDATE booking.hold SET expires_at=? WHERE id=?",
+                    inventory.sql.queryForObject(
+                            "SELECT expires_at FROM inventory.hold WHERE id=?", java.time.OffsetDateTime.class, hold),
                     hold);
-            try (var blocker = source.getConnection();
-                    var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            try (var blocker = inventory.sql.getDataSource().getConnection();
+                    var statement =
+                            blocker.prepareStatement(
+                                    "SELECT seat_id FROM inventory.allocation WHERE hold_id=? FOR UPDATE")) {
                 blocker.setAutoCommit(false);
-                try (var statement =
-                        blocker.prepareStatement(
-                                "SELECT seat_id FROM booking.seat_inventory WHERE hold_id=? FOR UPDATE")) {
-                    statement.setObject(1, hold);
-                    statement.executeQuery().close();
-                }
-                var waiting = pool.submit(() -> service.apply(service.work(request), observed, false));
-                awaitCondition(
-                        () ->
-                                jdbc.queryForObject(
-                                        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%FROM booking.seat_inventory i%')",
-                                        Boolean.class));
-                while (jdbc.queryForObject(
-                        "SELECT expires_at>clock_timestamp() FROM booking.hold WHERE id=?", Boolean.class, hold)) {
-                    Thread.sleep(5);
+                statement.setObject(1, hold);
+                statement.executeQuery().close();
+                // Payment succeeds while Inventory's finalization waits behind the seat lock.
+                var c = tree(alice.create(hold, key()));
+                UUID checkout = id(c), request = requestId(c);
+                awaitFinancial(awaitAssigned(alice, checkout), "SUCCEEDED");
+                awaitCondition(() -> service.work(request).phase().equals("INVENTORY"));
+                while (Boolean.TRUE.equals(
+                        inventory.sql.queryForObject(
+                                "SELECT expires_at>clock_timestamp() FROM inventory.hold WHERE id=?",
+                                Boolean.class,
+                                hold))) {
+                    Thread.sleep(20);
                 }
                 blocker.commit();
-                waiting.get(10, TimeUnit.SECONDS);
+                awaitCheckout(alice, checkout, "REFUNDED");
+                assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isZero();
             }
-            awaitCheckout(alice, checkout, "REFUNDED");
-            assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isZero();
         }
     }
 
@@ -560,13 +603,12 @@ class CheckoutIT {
     void concurrentReleaseAndDuplicateBookingWorkersProduceOneBusinessOutcome() throws Exception {
         try (var alice = new Browser("alice", port);
                 var replica = new Browser("alice", secondPort)) {
-            var other =
-                    new BookingPaymentRecovery(
-                            second.getBean(CheckoutService.class), second.getBean(PaymentServiceClient.class));
+            var other = second.getBean(PaymentWorkflowService.class);
             for (int round = 0; round < 5; round++) {
                 UUID hold = hold(alice, 2);
                 var c = tree(alice.create(hold, key()));
                 UUID checkout = id(c), request = requestId(c);
+                jdbc.update("UPDATE booking.payment_request SET next_poll_at=clock_timestamp() WHERE id=?", request);
                 var outcomes =
                         cohort(
                                 3,
@@ -575,21 +617,14 @@ class CheckoutIT {
                                         return replica.send("DELETE", "/api/v1/holds/" + hold, null, null, true)
                                                 .statusCode();
                                     }
-                                    if (i == 1) {
-                                        recovery.process(request);
-                                    } else {
-                                        other.process(request);
-                                    }
+                                    (i == 1 ? workflow : other).reconcile();
                                     return 200;
                                 });
-                assertThat(outcomes.getFirst()).isIn(204, 409);
-                var terminal = awaitCheckout(alice, checkout, outcomes.getFirst() == 204 ? "REFUNDED" : "CONFIRMED");
-                assertThat(
-                                financial.queryForObject(
-                                        "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
-                                        Integer.class,
-                                        checkout))
-                        .isEqualTo(1);
+                assertThat(outcomes.getFirst()).isEqualTo(202);
+                awaitCondition(
+                        () -> Set.of("REFUNDED", "CONFIRMED").contains(alice.get(checkout).path("status").asText()));
+                var terminal = alice.get(checkout);
+                assertThat(attempts(checkout)).isEqualTo(1);
                 assertThat(count("booking.confirmed_booking", "checkout_id", checkout))
                         .isEqualTo(terminal.path("status").asText().equals("CONFIRMED") ? 1 : 0);
             }
@@ -600,26 +635,26 @@ class CheckoutIT {
     void definitiveUnacceptedDeadlineAndStaleVersionPreserveUnknownWorkRules() throws Exception {
         try (var alice = new Browser("alice", port)) {
             UUID hold = hold(alice, 1);
-            jdbc.update(
-                    "UPDATE booking.hold SET expires_at=clock_timestamp()+interval '250 milliseconds' WHERE id=?",
+            jdbc.update("UPDATE booking.hold SET expires_at=clock_timestamp()+interval '2 seconds' WHERE id=?", hold);
+            inventory.sql.update(
+                    "UPDATE inventory.hold SET expires_at=? WHERE id=?",
+                    jdbc.queryForObject(
+                            "SELECT expires_at FROM booking.hold WHERE id=?", java.time.OffsetDateTime.class, hold),
                     hold);
-            var c = tree(alice.create(hold, key()));
-            UUID checkout = id(c);
-            Thread.sleep(300);
+            // Payment is offline, so the queued RequestPayment is first decided after the deadline.
+            ServiceProcesses.stop(paymentProcess);
+            ServiceProcesses.stop(otherPaymentProcess);
+            UUID checkout = id(tree(alice.create(hold, key())));
+            Thread.sleep(2100);
+            paymentProcess = startPayment(paymentPort);
+            otherPaymentProcess = startPayment(otherPaymentPort);
             awaitCheckout(alice, checkout, "EXPIRED");
-            assertThat(
-                            financial.queryForObject(
-                                    "SELECT count(*) FROM payment.attempt WHERE checkout_id=?",
-                                    Integer.class,
-                                    checkout))
-                    .isZero();
+            assertThat(attempts(checkout)).isZero();
             fault("SUCCESS", 60000, false, false);
             var pending = tree(alice.create(hold(alice, 1), key()));
             UUID pendingCheckout = id(pending), request = requestId(pending);
-            recovery.process(request);
             UUID payment = awaitAssigned(alice, pendingCheckout);
             awaitProvider(payment, "PENDING");
-            recovery.process(request);
             var current = alice.get(pendingCheckout);
             long version = current.path("paymentRequest").path("paymentVersion").asLong();
             service.apply(
@@ -652,8 +687,7 @@ class CheckoutIT {
             assertThat(alice.send("GET", "/api/v1/events", null, null, false).statusCode()).isEqualTo(200);
             UUID hold = hold(alice, 1);
             var c = tree(alice.create(hold, key()));
-            UUID checkout = id(c), request = requestId(c);
-            recovery.process(request);
+            UUID checkout = id(c);
             assertThat(alice.get(checkout).path("status").asText()).isEqualTo("PAYMENT_PENDING");
             assertThat(alice.get(checkout).path("paymentRequest").path("paymentId").isNull()).isTrue();
             paymentProcess = startPayment(paymentPort);
@@ -661,8 +695,7 @@ class CheckoutIT {
             awaitCheckout(alice, checkout, "CONFIRMED");
             ServiceProcesses.stop(providerProcess);
             var duringProviderOutage = tree(alice.create(hold(alice, 1), key()));
-            UUID nextCheckout = id(duringProviderOutage), nextRequest = requestId(duringProviderOutage);
-            recovery.process(nextRequest);
+            UUID nextCheckout = id(duringProviderOutage);
             UUID payment = awaitAssigned(alice, nextCheckout);
             awaitCondition(
                     () ->
@@ -681,25 +714,19 @@ class CheckoutIT {
     }
 
     @Test
-    void customerCancellationRecoversLostRefundAcceptanceAndProviderResponseAcrossRestarts() throws Exception {
-        var committed = new CountDownLatch(1);
-        var proxy = stallAcceptance(paymentPort, committed);
+    void customerCancellationRefundSurvivesPaymentAndProviderOutagesAcrossRestarts() throws Exception {
         try (var alice = new Browser("alice", port);
                 var aliceReplica = new Browser("alice", secondPort);
-                var bob = new Browser("bob", port);
-                var pool = Executors.newVirtualThreadPerTaskExecutor();
-                var slow =
-                        new PaymentServiceClient(
-                                json,
-                                URI.create("http://localhost:" + proxy.getAddress().getPort()),
-                                "booking-secret")) {
-            fault("SUCCESS", 0, false, true);
+                var bob = new Browser("bob", port)) {
             UUID originalHold = hold(alice, 2);
             var confirmed = awaitCheckout(alice, id(tree(alice.create(originalHold, key()))), "CONFIRMED");
             UUID checkout = id(confirmed), request = requestId(confirmed), paymentId = paymentId(confirmed);
             var stale = service.work(request);
             String path = "/api/v1/bookings/" + confirmed.path("bookingId").asText() + "/cancellation";
+            // Payment and its provider are down when the cancellation is accepted and the refund is owed.
             ServiceProcesses.stop(providerProcess);
+            ServiceProcesses.stop(paymentProcess);
+            ServiceProcesses.stop(otherPaymentProcess);
             var cancellations =
                     cohort(
                             6,
@@ -713,35 +740,29 @@ class CheckoutIT {
                                                     true));
             assertThat(cancellations.stream().filter(r -> r.statusCode() == 202).count()).isEqualTo(1);
             assertThat(cancellations).allSatisfy(r -> assertThat(r.statusCode()).isIn(200, 202));
+            awaitCondition(() -> service.work(request).phase().equals("REFUND"));
             UUID command = service.work(request).refundCommand();
-            var pending = pool.submit(() -> new BookingPaymentRecovery(service, slow).process(request));
-            assertThat(committed.await(6, TimeUnit.SECONDS)).isTrue();
-            UUID replacement = id(tree(rehold(bob, originalHold))); // HTTP is stalled, inventory is unlocked.
-            pending.get(8, TimeUnit.SECONDS);
             assertThat(alice.get(checkout).path("status").asText()).isEqualTo("CANCELLED");
-            assertThat(service.work(request).phase()).isEqualTo("REFUND");
-            assertThat(
-                            financial.queryForObject(
-                                    "SELECT count(*) FROM payment.refund WHERE payment_id=?", Integer.class, paymentId))
-                    .isEqualTo(1);
-            ServiceProcesses.stop(paymentProcess);
-            ServiceProcesses.stop(otherPaymentProcess);
-            providerProcess =
-                    ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+            UUID replacement = id(tree(rehold(bob, originalHold))); // Inventory released; Payment is unavailable.
             paymentProcess = startPayment(paymentPort);
             otherPaymentProcess = startPayment(otherPaymentPort);
+            awaitCondition(
+                    () ->
+                            financial.queryForObject(
+                                            "SELECT count(*) FROM payment.refund WHERE payment_id=?",
+                                            Integer.class,
+                                            paymentId)
+                                    == 1);
             restartBooking();
-            // Reacquire a customer session through the restarted booking replica as well.
+            providerProcess =
+                    ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
             try (var restartedAlice = new Browser("alice", secondPort)) {
                 assertThat(restartedAlice.send("POST", path, null, "after-restart", true).statusCode()).isEqualTo(200);
             }
-            var replacementCheckout = tree(bob.create(replacement, key()));
-            var replacementConfirmed = awaitCheckout(bob, id(replacementCheckout), "CONFIRMED");
+            var replacementConfirmed = awaitCheckout(bob, id(tree(bob.create(replacement, key()))), "CONFIRMED");
+            forceFinancialDue(paymentId);
             awaitCondition(
-                    () -> {
-                        recovery.process(request);
-                        return "REFUNDED".equals(alice.get(checkout).path("paymentRequest").path("paymentStatus").asText());
-                    });
+                    () -> "REFUNDED".equals(alice.get(checkout).path("paymentRequest").path("paymentStatus").asText()));
             awaitProvider(paymentId, "REFUNDED");
             service.apply(stale, null, true);
             service.apply(stale, null, false);
@@ -766,8 +787,6 @@ class CheckoutIT {
                                     "booking_id",
                                     UUID.fromString(confirmed.path("bookingId").asText())))
                     .isEqualTo(2);
-        } finally {
-            proxy.stop(0);
         }
     }
 
@@ -779,7 +798,8 @@ class CheckoutIT {
             String path = "/api/v1/bookings/" + confirmed.path("bookingId").asText() + "/cancellation";
             ServiceProcesses.stop(providerProcess);
             assertThat(alice.send("POST", path, null, key(), true).statusCode()).isEqualTo(202);
-            recovery.process(request);
+            awaitCondition(() -> service.work(request).phase().equals("REFUND"));
+            awaitFinancial(paymentId, "REFUND_PENDING");
             financial.update(
                     "UPDATE payment.attempt SET phase_started_at=clock_timestamp()-interval '3 minutes',next_poll_at=clock_timestamp() WHERE id=?",
                     paymentId);
@@ -789,30 +809,24 @@ class CheckoutIT {
                                     "SELECT action_required FROM payment.attempt WHERE id=?",
                                     Boolean.class,
                                     paymentId));
-            recovery.process(request);
             jdbc.update(
-                    "UPDATE booking.payment_request SET phase_started_at=clock_timestamp()-interval '3 minutes' WHERE id=?",
+                    "UPDATE booking.payment_request SET poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
                     request);
-            recovery.process(request);
+            workflow.reconcile();
             assertThat(service.work(request).attention()).isTrue();
             var replay = tree(alice.send("POST", path, null, key(), true));
             assertThat(replay.path("status").asText()).isEqualTo("CANCELLED");
             assertThat(replay.path("refund").path("status").asText()).isEqualTo("PENDING");
             assertThat(replay.path("refund").path("actionRequired").asBoolean()).isTrue();
-            assertThat(service.work(request).attention()).isTrue();
             providerProcess =
                     ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=FALSE,payment_attention=FALSE,generation=generation+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
+                    request);
             financial.update(
                     "UPDATE payment.attempt SET action_required=FALSE,version=version+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp() WHERE id=?",
                     paymentId);
-            jdbc.update(
-                    "UPDATE booking.payment_request SET action_required=FALSE,generation=generation+1,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp() WHERE id=?",
-                    request);
-            awaitCondition(
-                    () -> {
-                        recovery.process(request);
-                        return service.work(request).phase().equals("DONE");
-                    });
+            awaitCondition(() -> service.work(request).phase().equals("DONE"));
             assertThat(alice.get(checkout).path("status").asText()).isEqualTo("CANCELLED");
             assertThat(
                             financial.queryForObject(
@@ -826,17 +840,22 @@ class CheckoutIT {
     }
 
     private JsonNode awaitCheckout(Browser browser, UUID checkout, String expected) throws Exception {
-        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         JsonNode state = browser.get(checkout);
         while (System.nanoTime() < limit && !state.path("status").asText().equals(expected)) {
-            recovery.process(requestId(state));
             Thread.sleep(50);
             state = browser.get(checkout);
         }
         assertThat(state.path("status").asText())
-                .withFailMessage("checkout %s: %s", checkout, state)
+                .withFailMessage("checkout %s: %s; ledger %s", checkout, state, ledger.queryForList(
+                        "SELECT id,status,deadline,complete_at,created_at,clock_timestamp() now FROM simulator.payment"
+                                + " ORDER BY created_at DESC LIMIT 4"))
                 .isEqualTo(expected);
         return state;
+    }
+
+    private int attempts(UUID checkout) {
+        return financial.queryForObject("SELECT count(*) FROM payment.attempt WHERE checkout_id=?", Integer.class, checkout);
     }
 
     private UUID awaitAssigned(Browser browser, UUID checkout) throws Exception {
@@ -873,7 +892,7 @@ class CheckoutIT {
     }
 
     private void awaitCondition(Condition condition) throws Exception {
-        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (System.nanoTime() < limit) {
             if (condition.test()) {
                 return;
@@ -889,19 +908,6 @@ class CheckoutIT {
 
     private UUID paymentId(JsonNode checkout) {
         return UUID.fromString(checkout.path("paymentRequest").path("paymentId").asText());
-    }
-
-    private Map<String, Object> attemptInput(UUID checkout, UUID previous) {
-        var work =
-                service.work(
-                        jdbc.queryForObject(
-                                "SELECT current_request_id FROM booking.checkout WHERE id=?", UUID.class, checkout));
-        var input = new LinkedHashMap<String, Object>();
-        input.put("amountMinor", work.amount());
-        input.put("currency", work.currency());
-        input.put("holdDeadline", work.deadline().toString());
-        input.put("previousPaymentId", previous);
-        return input;
     }
 
     private HttpResponse<String> internal(int target, String method, String path, Object body, String key, boolean auth)
@@ -929,41 +935,6 @@ class CheckoutIT {
         }
     }
 
-    private com.sun.net.httpserver.HttpServer stallAcceptance(int target, CountDownLatch committed) throws Exception {
-        var proxy = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress(0), 0);
-        proxy.setExecutor(command -> Thread.startVirtualThread(command));
-        proxy.createContext(
-                "/",
-                exchange -> {
-                    try (exchange;
-                            var client = HttpClient.newHttpClient()) {
-                        var request =
-                                HttpRequest.newBuilder(
-                                                URI.create("http://localhost:" + target + exchange.getRequestURI()))
-                                        .header("Authorization", "Bearer booking-secret")
-                                        .header("Content-Type", "application/json")
-                                        .header(
-                                                "Idempotency-Key",
-                                                exchange.getRequestHeaders().getFirst("Idempotency-Key"))
-                                        .method(
-                                                exchange.getRequestMethod(),
-                                                HttpRequest.BodyPublishers.ofByteArray(
-                                                        exchange.getRequestBody().readAllBytes()))
-                                        .build();
-                        var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
-                        committed.countDown();
-                        Thread.sleep(2500);
-                        exchange.sendResponseHeaders(response.statusCode(), response.body().length);
-                        exchange.getResponseBody().write(response.body());
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    } catch (java.io.IOException ignored) {
-                    }
-                });
-        proxy.start();
-        return proxy;
-    }
-
     // Shared HTTP/fixture helpers follow; no payment service implementation dependency.
     private UUID hold(Browser browser, int seats) throws Exception {
         UUID event = UUID.randomUUID();
@@ -976,25 +947,50 @@ class CheckoutIT {
             ids.add(seat);
             jdbc.update("INSERT INTO catalog.seat VALUES (?,?,?,10000)", event, seat, "S" + i);
         }
+        catalog.publish(event);
+        awaitCondition(() -> catalog.status(event).status().equals("INVENTORY_READY"));
         var result = browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", ids), key(), true);
-        assertThat(result.statusCode()).isEqualTo(201);
-        return id(tree(result));
+        assertThat(result.statusCode()).isIn(200, 202);
+        UUID hold = id(tree(result));
+        awaitInventory(hold);
+        return hold;
     }
 
     private HttpResponse<String> rehold(Browser browser, UUID oldHold) throws Exception {
         UUID event = jdbc.queryForObject("SELECT occurrence_id FROM booking.hold WHERE id=?", UUID.class, oldHold);
         var seats = jdbc.queryForList("SELECT seat_id FROM booking.hold_seat WHERE hold_id=?", UUID.class, oldHold);
-        return browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", seats), key(), true);
+        var response =
+                browser.send("POST", "/api/v1/holds", Map.of("occurrenceId", event, "seatIds", seats), key(), true);
+        awaitInventory(id(tree(response)));
+        return response;
+    }
+
+    private void awaitInventory(UUID hold) throws Exception {
+        awaitCondition(
+                () ->
+                        !jdbc.queryForObject(
+                                        "SELECT outcome FROM booking.inventory_operation WHERE id=?",
+                                        String.class,
+                                        hold)
+                                .equals("PENDING"));
     }
 
     private void expire(UUID hold) {
-        jdbc.update(
-                "UPDATE booking.hold SET created_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE id=?",
+        inventory.sql.update(
+                "UPDATE inventory.hold SET created_at=clock_timestamp()-interval '6 minutes',expires_at=clock_timestamp()-interval '1 minute' WHERE id=?",
                 hold);
     }
 
     private int count(String table, String column, UUID id) {
-        return jdbc.queryForObject("SELECT count(*) FROM " + table + " WHERE " + column + "=?", Integer.class, id);
+        return (table.equals("booking.seat_inventory") ? inventory.sql : jdbc)
+                .queryForObject(
+                        "SELECT count(*) FROM "
+                                + (table.equals("booking.seat_inventory") ? "inventory.allocation" : table)
+                                + " WHERE "
+                                + column
+                                + "=?",
+                        Integer.class,
+                        id);
     }
 
     private String key() {

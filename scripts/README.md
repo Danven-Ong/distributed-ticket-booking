@@ -2,7 +2,78 @@
 
 | Script | Purpose |
 | --- | --- |
-| [import-legacy-payments.ps1](import-legacy-payments.ps1) | Imports and verifies terminal V5 payments into the payment-owned database, preserving payment IDs. |
+| [m4-cutover/export.ps1](m4-cutover/export.ps1) | Read-only Booking/Payment export for the Inventory cutover |
+| [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Build a reviewable Inventory import plan offline (Node.js 24) |
+| [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
+| [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
+| [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
-Not needed for a fresh demo. For legacy imports, keep booking stopped until the
-export is verified and import succeeds; retain the backup if verification fails.
+## Inventory ownership cutover
+
+A fresh, empty stack needs only activation (see the [quick start](../README.md#quick-start)).
+Data created before Inventory owned allocation must be migrated once:
+
+1. Stop customer mutations, let financial work converge, then stop all workers and
+   old application processes. Take database backups.
+2. Run `export.ps1` with explicit Booking/Payment container, database and user
+   names, writing to the ignored `backups/` folder.
+3. Run `node scripts/m4-cutover/prepare-inventory.cjs <export-dir> <plan.json>` and
+   review the plan. It refuses unresolved financial work and preserves IDs, history,
+   prices and current ownership.
+4. Start only the upgraded Inventory (it starts inactive) and run
+   `inventory-cutover.ps1 -Mode Import -Quiesced -PlanFile <plan.json>`.
+5. Run `-Mode VerifySource` with the plan and both database targets. It compares the
+   source with the export and fences source writes; a mismatch blocks cutover.
+6. Start the upgraded Booking with traffic still blocked, then run
+   `-Mode Activate -Quiesced`. Verify a purchase and cancellation before reopening traffic.
+
+Before activation, roll back by dropping the `inventory_cutover_fence` triggers and
+setting `booking.inventory_cutover_verified.verified=FALSE`; Inventory stays inactive.
+**Once Inventory accepts writes, restoring the old source alone is unsafe.** Plan a
+verified forward repair instead, and never run both allocators.
+
+## Payment driver cutover
+
+Releases after the Inventory cutover drive Payment only over Kafka. The upgrade is
+a quiesced, one-way switch:
+
+1. Stop customer traffic, then stop the old `app` and `payment` containers. Keep
+   Kafka, the databases, Inventory and the provider running. Take database backups.
+2. Run `payment-cutover-check.ps1 -Mode Snapshot` with the Booking and Payment
+   database containers to record unresolved payment requests and attempts.
+3. Start the new release. Booking V11 marks HTTP-era requests that still owe a
+   command. Payment no longer serves HTTP command routes, so an old Booking binary
+   cannot create a financial effect.
+4. The reconciliation worker re-sends each owed `RequestPayment`/`RequestRefund`
+   with its original ID; Payment converges on the attempt or refund it already has.
+5. Run `-Mode Verify` with the same file. It fails if a command was never sent or a
+   checkout gained more attempts than its never-accepted requests allow.
+
+Before step 3, roll back by restarting the old images. After Kafka work exists,
+roll forward only: restoring old snapshots cannot undo provider effects.
+
+## Message repair
+
+1. Stop the affected consumer, inspect the quarantined message and the owner's state,
+   and fix decoding or handling.
+2. If successors wait on a sequence gap, reset the stopped group's partition to the
+   quarantined offset and resume. Never skip a domain sequence to clear lag.
+3. Preserve message and operation IDs. Changed business intent needs a new operation.
+
+An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
+by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`
+due. A missing result never authorizes a replacement operation or a refund.
+
+## Security scans
+
+After starting a disposable stack, run:
+
+```powershell
+pwsh ./scripts/security-scan.ps1 -ComposeProject <project>
+```
+
+A digest-pinned Trivy scanner checks the four executable JARs and every project image;
+reports go to `.cache/security/`. Any HIGH/CRITICAL finding fails the scan, and no
+exceptions are approved. Runtime patches live in the POMs and Dockerfiles (patched
+Kafka/PostgreSQL images on pinned bases). After changing the PostgreSQL image, verify
+both empty-volume initialization and retained-data restart.

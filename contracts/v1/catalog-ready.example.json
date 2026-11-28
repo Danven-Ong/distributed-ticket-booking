@@ -1,0 +1,20 @@
+{
+  "messageId": "30000000-0000-0000-0000-000000000001",
+  "operationId": "10000000-0000-0000-0000-000000000001",
+  "type": "CatalogInstallationResult",
+  "schemaVersion": 1,
+  "producer": "inventory",
+  "aggregateType": "occurrence",
+  "aggregateId": "00000000-0000-0000-0000-000000000001",
+  "sequence": 1,
+  "correlationId": "10000000-0000-0000-0000-000000000001",
+  "causationId": "10000000-0000-0000-0000-000000000001",
+  "occurredAt": "2026-11-16T00:00:00Z",
+  "payload": {
+    "catalogVersion": 1,
+    "contentHash": "22cc1e347b49c833046d59e23a4e3fa4ed872fec91b13e05f03ba77a97c02b34",
+    "catalog": null,
+    "outcome": "ACCEPTED",
+    "reason": null
+  }
+}

@@ -19,7 +19,7 @@ class CancellationRepository {
 
     Optional<UUID> binding(UUID owner, String key) {
         return jdbc.sql(
-                        "SELECT booking_id FROM booking.cancellation_request WHERE owner_id=:owner AND request_key=:key")
+                        "SELECT booking_id FROM booking.cancellation_request WHERE owner_id=:owner AND request_key=:key UNION SELECT booking_id FROM booking.cancellation_intent_key WHERE owner_id=:owner AND request_key=:key")
                 .param("owner", owner)
                 .param("key", key)
                 .query(UUID.class)
@@ -34,25 +34,19 @@ class CancellationRepository {
                 .update();
     }
 
-    boolean allocated(UUID booking, int seats) {
-        return jdbc.sql("SELECT count(*)=:seats FROM booking.seat_inventory WHERE booking_id=:id")
-                .param("seats", seats)
-                .param("id", booking)
-                .query(Boolean.class)
-                .single();
-    }
-
-    void cancel(UUID booking, Instant now) {
+    void cancel(UUID booking, Instant now, UUID cancellation) {
         jdbc.sql("INSERT INTO booking.cancellation(id,booking_id,cancelled_at) VALUES (:id,:booking,:now)")
-                .param("id", UUID.randomUUID())
+                .param("id", cancellation)
                 .param("booking", booking)
                 .param("now", now.atOffset(ZoneOffset.UTC))
                 .update();
     }
 
-    int release(UUID booking) {
-        return jdbc.sql("UPDATE booking.seat_inventory SET booking_id=NULL WHERE booking_id=:id")
-                .param("id", booking)
+    void bindIntent(UUID owner, String key, UUID booking) {
+        jdbc.sql("INSERT INTO booking.cancellation_intent_key VALUES (:owner,:key,:booking) ON CONFLICT DO NOTHING")
+                .param("owner", owner)
+                .param("key", key)
+                .param("booking", booking)
                 .update();
     }
 }

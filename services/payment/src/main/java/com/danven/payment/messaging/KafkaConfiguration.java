@@ -1,0 +1,177 @@
+package com.danven.payment.messaging;
+
+import org.apache.kafka.common.serialization.*;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.*;
+import org.springframework.core.env.Environment;
+import org.springframework.kafka.annotation.EnableKafka;
+import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.core.*;
+import org.springframework.kafka.listener.*;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+
+import java.time.Duration;
+import java.util.*;
+
+/** Service-owned byte transport. Database transactions, not Kafka transactions, protect business effects. */
+@Configuration(proxyBeanMethods = false)
+@EnableKafka
+@EnableScheduling
+public class KafkaConfiguration {
+    private final Environment env;
+
+    /**
+     * @param env service-local connection and scheduling settings
+     */
+    public KafkaConfiguration(Environment env) {
+        this.env = env;
+    }
+
+    private Map<String, Object> common() {
+        var common = new HashMap<String, Object>();
+        common.put("bootstrap.servers", env.getRequiredProperty("payment.messaging.bootstrap"));
+        String protocol = env.getProperty("payment.messaging.security-protocol", "SASL_PLAINTEXT");
+        common.put("security.protocol", protocol);
+        if (protocol.startsWith("SASL")) {
+            String user = env.getRequiredProperty("payment.messaging.username"),
+                    password = env.getRequiredProperty("payment.messaging.password");
+            if (!user.matches("[A-Za-z0-9_-]+") || !password.matches("[A-Za-z0-9._:-]{16,128}")) {
+                throw new IllegalArgumentException("Kafka credential must be 16-128 safe ASCII characters");
+            }
+            common.put("sasl.mechanism", "PLAIN");
+            common.put(
+                    "sasl.jaas.config",
+                    "org.apache.kafka.common.security.plain.PlainLoginModule required username="
+                            + (char) 34
+                            + user
+                            + (char) 34
+                            + " password="
+                            + (char) 34
+                            + password
+                            + (char) 34
+                            + ";");
+        }
+        return common;
+    }
+
+    /**
+     * @return managed producer factory retaining the existing delivery bounds and exact-byte serializer
+     */
+    @Bean
+    public ProducerFactory<String, byte[]> workflowProducerFactory() {
+        var common = common();
+        var p = new HashMap<>(common);
+        p.put("key.serializer", StringSerializer.class);
+        p.put("value.serializer", ByteArraySerializer.class);
+        p.put("compression.type", env.getProperty("payment.messaging.compression-type", "none"));
+        p.put("enable.idempotence", true);
+        p.put("acks", "all");
+        p.put("max.in.flight.requests.per.connection", 1);
+        p.put("max.block.ms", 3000);
+        p.put("request.timeout.ms", 3000);
+        p.put("delivery.timeout.ms", 7000);
+        return new DefaultKafkaProducerFactory<>(p);
+    }
+
+    /**
+     * @param factory service-owned producer lifecycle
+     * @return publisher with no JSON conversion
+     */
+    @Bean
+    public KafkaTemplate<String, byte[]> workflowKafkaTemplate(ProducerFactory<String, byte[]> factory) {
+        return new KafkaTemplate<>(factory);
+    }
+
+    /**
+     * @return consumer factory retaining stored group offsets; auto commits and auto topic creation stay disabled
+     */
+    @Bean
+    public ConsumerFactory<String, byte[]> workflowConsumerFactory() {
+        var common = common();
+        var c = new HashMap<>(common);
+        c.put("key.deserializer", StringDeserializer.class);
+        c.put("value.deserializer", ByteArrayDeserializer.class);
+        c.put("group.id", env.getRequiredProperty("payment.messaging.group"));
+        c.put("enable.auto.commit", false);
+        c.put("default.api.timeout.ms", 3000);
+        c.put("request.timeout.ms", 3000);
+        c.put("auto.offset.reset", "earliest");
+        c.put("max.poll.records", 1);
+        c.put("session.timeout.ms", env.getProperty(
+                "payment.messaging.session-timeout-ms", Integer.class, 45000));
+        c.put("heartbeat.interval.ms", env.getProperty(
+                "payment.messaging.heartbeat-interval-ms", Integer.class, 3000));
+        c.put("allow.auto.create.topics", false);
+        return new DefaultKafkaConsumerFactory<>(c);
+    }
+
+    /**
+     * @return ordinary business scheduler, preserving its existing configured pool size
+     */
+    @Bean
+    public ThreadPoolTaskScheduler taskScheduler() {
+        var timer = new ThreadPoolTaskScheduler();
+        timer.setPoolSize(env.getProperty("spring.task.scheduling.pool.size", Integer.class, 2));
+        timer.setThreadNamePrefix("business-worker-");
+        return timer;
+    }
+
+    /**
+     * @return isolated relay scheduler; provider calls cannot occupy its thread
+     */
+    @Bean
+    public ThreadPoolTaskScheduler outboxRelayScheduler() {
+        var timer = new ThreadPoolTaskScheduler();
+        timer.setPoolSize(1);
+        timer.setThreadNamePrefix("outbox-relay-");
+        timer.setWaitForTasksToCompleteOnShutdown(true);
+        timer.setAwaitTerminationSeconds(15);
+        return timer;
+    }
+
+    /**
+     * @return isolated timer for failed-partition resumption, never shared with provider recovery or relay sends
+     */
+    @Bean
+    public ThreadPoolTaskScheduler kafkaRetryScheduler() {
+        var timer = new ThreadPoolTaskScheduler();
+        timer.setPoolSize(1);
+        timer.setThreadNamePrefix("kafka-retry-");
+        timer.setRemoveOnCancelPolicy(true);
+        return timer;
+    }
+
+    /**
+     * @param timer independent retry timer
+     * @return partition-scoped retry policy; infrastructure errors never become skipped records
+     */
+    @Bean
+    public KafkaRetryErrorHandler workflowErrorHandler(
+            @Qualifier("kafkaRetryScheduler") ThreadPoolTaskScheduler timer) {
+        return new KafkaRetryErrorHandler(new ListenerContainerPauseService(null, timer));
+    }
+
+    /**
+     * @param consumers service-owned consumer factory
+     * @param errors failed-partition retry handling
+     * @return one record listener thread per instance; offsets commit only after the listener's DB commit
+     */
+    @Bean
+    public ConcurrentKafkaListenerContainerFactory<String, byte[]> kafkaListenerContainerFactory(
+            ConsumerFactory<String, byte[]> consumers, KafkaRetryErrorHandler errors) {
+        var factory = new ConcurrentKafkaListenerContainerFactory<String, byte[]>();
+        factory.setConsumerFactory(consumers);
+        factory.setConcurrency(1);
+        factory.setCommonErrorHandler(errors);
+        var settings = factory.getContainerProperties();
+        settings.setAckMode(ContainerProperties.AckMode.RECORD);
+        settings.setSyncCommits(true);
+        settings.setSyncCommitTimeout(Duration.ofSeconds(3));
+        // Retain recovery when broker permissions are temporarily unavailable or restored.
+        settings.setAuthExceptionRetryInterval(Duration.ofSeconds(2));
+        settings.setPollTimeout(100);
+        settings.setShutdownTimeout(15000);
+        return factory;
+    }
+}

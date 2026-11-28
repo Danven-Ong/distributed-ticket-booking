@@ -1,0 +1,24 @@
+{
+  "messageId": "00000000-0000-0000-0000-000000000502",
+  "operationId": "00000000-0000-0000-0000-000000000510",
+  "type": "RequestRefund",
+  "schemaVersion": 1,
+  "producer": "booking",
+  "aggregateType": "checkout",
+  "aggregateId": "00000000-0000-0000-0000-000000000401",
+  "sequence": 2,
+  "correlationId": "00000000-0000-0000-0000-000000000402",
+  "causationId": "00000000-0000-0000-0000-000000000502",
+  "occurredAt": "2026-11-28T00:00:00Z",
+  "payload": {
+    "checkoutId": "00000000-0000-0000-0000-000000000401",
+    "purchase": null,
+    "paymentId": "00000000-0000-0000-0000-000000000701",
+    "targetOperationId": null,
+    "operationType": null,
+    "outcome": null,
+    "reason": null,
+    "payment": null,
+    "decidedAt": null
+  }
+}

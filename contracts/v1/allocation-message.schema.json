@@ -1,0 +1,405 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Inventory allocation commands and outcomes v1",
+  "type": "object",
+  "required": [
+    "messageId",
+    "operationId",
+    "type",
+    "schemaVersion",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "sequence",
+    "correlationId",
+    "causationId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "operationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "type": {
+      "enum": [
+        "CreateHold",
+        "ReleaseHold",
+        "FinalizeAllocation",
+        "CancelAllocation",
+        "GetInventoryOperationStatus",
+        "InventoryOperationResult"
+      ]
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "producer": {
+      "enum": [
+        "booking",
+        "inventory"
+      ]
+    },
+    "aggregateType": {
+      "enum": [
+        "hold",
+        "checkout"
+      ]
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "required": [
+        "catalogVersion",
+        "contentHash",
+        "allocation"
+      ],
+      "properties": {
+        "catalogVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "catalog": {
+          "type": "null"
+        },
+        "outcome": {
+          "enum": [
+            null,
+            "ACCEPTED",
+            "REJECTED",
+            "UNKNOWN"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "allocation": {
+          "type": "object",
+          "required": [
+            "ownerId",
+            "occurrenceId",
+            "holdId",
+            "seatIds",
+            "requestedAt"
+          ],
+          "properties": {
+            "ownerId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "occurrenceId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "holdId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "checkoutId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "bookingId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "paymentId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "seatIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "minItems": 1,
+              "maxItems": 6,
+              "uniqueItems": true
+            },
+            "requestedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "deadline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "targetOperationId": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "decidedAt": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "hold": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/hold"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "$defs": {
+    "hold": {
+      "type": "object",
+      "required": [
+        "id",
+        "ownerId",
+        "occurrenceId",
+        "seatIds",
+        "status",
+        "createdAt",
+        "expiresAt",
+        "catalogVersion",
+        "contentHash",
+        "prices",
+        "asOf"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "ownerId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "occurrenceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seatIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "minItems": 1,
+          "maxItems": 6,
+          "uniqueItems": true
+        },
+        "status": {
+          "enum": [
+            "ACTIVE",
+            "EXPIRED",
+            "RELEASED",
+            "CONFIRMED",
+            "CANCELLED"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "catalogVersion": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "contentHash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "prices": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "type": "object",
+            "required": [
+              "seatId",
+              "priceMinor"
+            ],
+            "properties": {
+              "seatId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "priceMinor": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "asOf": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "enum": [
+              "FinalizeAllocation",
+              "CancelAllocation"
+            ]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "aggregateType": {
+            "const": "checkout"
+          },
+          "payload": {
+            "properties": {
+              "allocation": {
+                "required": [
+                  "checkoutId",
+                  "bookingId",
+                  "paymentId",
+                  "deadline"
+                ],
+                "properties": {
+                  "checkoutId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "bookingId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "paymentId": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "deadline": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "GetInventoryOperationStatus"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "properties": {
+              "allocation": {
+                "required": [
+                  "targetOperationId"
+                ],
+                "properties": {
+                  "targetOperationId": {
+                    "type": "string",
+                    "format": "uuid"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "InventoryOperationResult"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "producer": {
+            "const": "inventory"
+          },
+          "payload": {
+            "required": [
+              "outcome"
+            ],
+            "properties": {
+              "outcome": {
+                "enum": [
+                  "ACCEPTED",
+                  "REJECTED",
+                  "UNKNOWN"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

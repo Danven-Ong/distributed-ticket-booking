@@ -1,6 +1,10 @@
 spring:
   application:
     name: ticket-booking
+  task:
+    scheduling:
+      pool:
+        size: 2
   session:
     timeout: 30m
     jdbc:
@@ -50,7 +54,23 @@ logging:
   pattern:
     level: "%5p [requestId=%X{requestId:-}]"
 payment:
-  url: ${PAYMENT_URL:http://localhost:8082}
-  token: ${BOOKING_PAYMENT_TOKEN:booking-payment-local}
+  # Payment is driven over Kafka (payment.commands.v1 / payment.results.v1); there is no Booking->Payment HTTP.
   recovery-budget: PT2M
-  poll-delay-ms: 500
+  reconcile-delay-ms: 1000
+catalog:
+  operator-token: ${CATALOG_OPERATOR_TOKEN:}
+messaging:
+  enabled: ${MESSAGING_ENABLED:false}
+  relay-max-records: 16
+  relay-budget: PT0.25S
+  bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
+  username: booking
+  password: ${KAFKA_BOOKING_PASSWORD:}
+  security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
+  group: booking-catalog-v1
+  payment-group: booking-payments-v1
+  input-topic: inventory.catalog-results.v1,inventory.results.v1
+
+inventory:
+  url: ${INVENTORY_URL:http://localhost:8083}
+  read-token: ${INVENTORY_READ_TOKEN:}

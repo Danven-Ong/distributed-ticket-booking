@@ -30,7 +30,13 @@ final class ServiceProcesses {
 
     static Process start(String service, int port, Map<String, String> environment, String health, String... arguments)
             throws Exception {
-        String artifact = service.equals("payment") ? "payment-service" : "payment-simulator";
+        String artifact =
+                switch (service) {
+                    case "payment" -> "payment-service";
+                    case "inventory" -> "inventory-service";
+                    case "booking" -> "booking-service";
+                    default -> "payment-simulator";
+                };
         var jar = repositoryRoot().resolve(Path.of("services", service, "target", artifact + "-0.0.1-SNAPSHOT.jar"));
         if (!Files.isRegularFile(jar)) {
             throw new IllegalStateException("Build standalone services before integration tests: " + jar);

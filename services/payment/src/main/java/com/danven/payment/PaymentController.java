@@ -1,15 +1,16 @@
 package com.danven.payment;
 
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotNull;
-
-import org.springframework.http.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
-import java.net.URI;
 import java.util.UUID;
 
-/** Versioned, service-authenticated financial API; no customer sessions or inventory access. */
+/**
+ * Service-authenticated, read-only financial diagnostics. Booking's payment and refund commands arrive only over
+ * Kafka; the former HTTP mutation routes were retired at the financial-driver cutover, so an obsolete HTTP driver
+ * cannot create financial effects.
+ */
 @RestController
 @RequestMapping("/internal/v1")
 class PaymentController {
@@ -21,27 +22,8 @@ class PaymentController {
 
     /**
      * @param client trusted integration supplied by the authentication filter
-     * @param id external checkout identity
-     * @param key durable booking command ID
-     * @param input saved purchase terms and declined predecessor, if any
-     * @return 201 new payment or 200 saved/converged payment
-     */
-    @PostMapping("/checkouts/{id}/attempts")
-    ResponseEntity<PaymentView> create(
-            @RequestAttribute("integration") String client,
-            @PathVariable UUID id,
-            @RequestHeader("Idempotency-Key") String key,
-            @Valid @RequestBody PaymentService.AttemptInput input) {
-        var result = payments.create(client, id, key, input);
-        return ResponseEntity.status(result.created() ? 201 : 200)
-                .location(URI.create("/internal/v1/payments/" + result.payment().paymentId()))
-                .body(result.payment());
-    }
-
-    /**
-     * @param client trusted integration
      * @param id checkout ID
-     * @return current financial state
+     * @return current financial state and saved purchase binding; 404 if unknown
      */
     @GetMapping("/checkouts/{id}")
     PaymentView current(@RequestAttribute("integration") String client, @PathVariable UUID id) {
@@ -51,30 +33,11 @@ class PaymentController {
     /**
      * @param client trusted integration
      * @param id payment ID
-     * @return financial state, including historical declines
+     * @return financial state, including historical declines; 404 if unknown
      */
     @GetMapping("/payments/{id}")
     PaymentView get(@RequestAttribute("integration") String client, @PathVariable UUID id) {
         return payments.view(client, id);
-    }
-
-    /**
-     * @param client trusted integration
-     * @param id payment to refund
-     * @param key durable compensation command ID
-     * @param input binding to the booking checkout
-     * @return 202 new refund work or 200 existing work, without waiting for provider HTTP
-     */
-    @PostMapping("/payments/{id}/refunds")
-    ResponseEntity<PaymentView> refund(
-            @RequestAttribute("integration") String client,
-            @PathVariable UUID id,
-            @RequestHeader("Idempotency-Key") String key,
-            @Valid @RequestBody RefundInput input) {
-        var result = payments.refund(client, id, input.checkoutId(), key);
-        return ResponseEntity.status(result.created() ? 202 : 200)
-                .location(URI.create("/internal/v1/payments/" + id + "/refund"))
-                .body(result.payment());
     }
 
     /**
@@ -86,10 +49,8 @@ class PaymentController {
     PaymentView refund(@RequestAttribute("integration") String client, @PathVariable UUID id) {
         var result = payments.view(client, id);
         if (result.refundId() == null) {
-            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.NOT_FOUND, "Refund not found");
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Refund not found");
         }
         return result;
     }
-
-    record RefundInput(@NotNull UUID checkoutId) {}
 }

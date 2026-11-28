@@ -6,17 +6,9 @@ import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.transaction.TransactionTimedOutException;
 import org.springframework.web.bind.annotation.*;
 
-/** Definitive deadline rejection is distinct from transport uncertainty or retryable database failure. */
+/** Retryable database pressure on read-only diagnostics maps to 503; Booking commands arrive over Kafka. */
 @RestControllerAdvice
 class PaymentErrors {
-    @ExceptionHandler(PaymentService.DeadlineExpired.class)
-    ResponseEntity<ProblemDetail> expired() {
-        var problem =
-                ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "New attempt was not accepted before deadline");
-        problem.setProperty("code", "DEADLINE_EXPIRED");
-        return ResponseEntity.status(409).body(problem);
-    }
-
     @ExceptionHandler(UncategorizedSQLException.class)
     ResponseEntity<ProblemDetail> sql(UncategorizedSQLException error) {
         if (java.util.Set.of("55P03", "57014", "40P01", "40001").contains(error.getSQLException().getSQLState())) {
@@ -29,6 +21,6 @@ class PaymentErrors {
     ResponseEntity<ProblemDetail> busy() {
         return ResponseEntity.status(503)
                 .header("Retry-After", "1")
-                .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "Retry the same command"));
+                .body(ProblemDetail.forStatusAndDetail(HttpStatus.SERVICE_UNAVAILABLE, "Retry the read"));
     }
 }

@@ -3,13 +3,11 @@ package com.danven.ticketbooking.catalog;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
@@ -18,9 +16,9 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/events")
 class CatalogController {
-    private final CatalogRepository catalog;
+    private final CatalogService catalog;
 
-    CatalogController(CatalogRepository catalog) {
+    CatalogController(CatalogService catalog) {
         this.catalog = catalog;
     }
 
@@ -36,7 +34,7 @@ class CatalogController {
     List<EventResponse> events(
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit,
             @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int offset) {
-        return catalog.findEvents(limit, offset);
+        return catalog.events(limit, offset);
     }
 
     /**
@@ -44,12 +42,11 @@ class CatalogController {
      *
      * @param id the occurrence's UUID; malformed UUIDs result in HTTP 400
      * @return event metadata, with its start instant represented in UTC
-     * @throws ResponseStatusException HTTP 404 if the occurrence does not exist
+     * @throws org.springframework.web.server.ResponseStatusException HTTP 404 if the occurrence does not exist
      */
     @GetMapping("/{id}")
     EventResponse event(@PathVariable UUID id) {
-        return catalog.findEvent(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Event occurrence not found"));
+        return catalog.event(id);
     }
 
     /**
@@ -58,11 +55,10 @@ class CatalogController {
      *
      * @param id the occurrence's UUID; malformed UUIDs result in HTTP 400
      * @return seats priced in SGD cents; empty if no seats are defined
-     * @throws ResponseStatusException HTTP 404 if the occurrence does not exist
+     * @throws org.springframework.web.server.ResponseStatusException HTTP 404 if the occurrence does not exist
      */
     @GetMapping("/{id}/seats")
     List<SeatResponse> seats(@PathVariable UUID id) {
-        event(id); // An absent event is different from an existing event with no seats.
-        return catalog.findSeats(id);
+        return catalog.seats(id);
     }
 }

@@ -1,0 +1,36 @@
+{
+  "messageId": "00000000-0000-0000-0000-000000000303",
+  "operationId": "00000000-0000-0000-0000-000000000302",
+  "type": "InventoryOperationResult",
+  "schemaVersion": 1,
+  "producer": "inventory",
+  "aggregateType": "hold",
+  "aggregateId": "00000000-0000-0000-0000-000000000302",
+  "sequence": 1,
+  "correlationId": "00000000-0000-0000-0000-000000000302",
+  "causationId": "00000000-0000-0000-0000-000000000301",
+  "occurredAt": "2026-11-17T00:00:00Z",
+  "payload": {
+    "catalogVersion": 1,
+    "contentHash": "0000000000000000000000000000000000000000000000000000000000000000",
+    "catalog": null,
+    "outcome": "REJECTED",
+    "reason": "SEATS_UNAVAILABLE",
+    "allocation": {
+      "ownerId": "00000000-0000-0000-0000-000000000101",
+      "occurrenceId": "00000000-0000-0000-0000-000000000001",
+      "holdId": "00000000-0000-0000-0000-000000000302",
+      "checkoutId": null,
+      "bookingId": null,
+      "paymentId": null,
+      "seatIds": [
+        "00000000-0000-0000-0000-000000000011"
+      ],
+      "requestedAt": "2026-11-17T00:00:00Z",
+      "deadline": null,
+      "targetOperationId": null,
+      "hold": null,
+      "decidedAt": "2026-11-17T00:00:01Z"
+    }
+  }
+}

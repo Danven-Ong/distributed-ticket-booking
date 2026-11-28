@@ -1,28 +1,48 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.ticketbooking.integrations.inventory.InventoryServiceClient;
+import com.danven.ticketbooking.messaging.MessageContracts.HoldView;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.*;
 import java.util.*;
 
-/** Booking authority: durable service commands and local inventory decisions, never provider financial logic. */
+/**
+ * Booking-owned workflow coordination; Inventory owns allocation and Payment owns financial decisions. Each new
+ * payment request and its RequestPayment command commit together.
+ */
 @Service
 public class CheckoutService {
     private final CheckoutRepository repository;
     private final HoldRepository holds;
     private final Duration budget;
+    private final InventoryServiceClient inventory;
+    private final InventoryWorkflowService workflows;
+    private final PaymentCommandOutbox payments;
+    private final TransactionTemplate tx;
 
-    public CheckoutService(
+    CheckoutService(
             CheckoutRepository repository,
             HoldRepository holds,
+            InventoryServiceClient inventory,
+            InventoryWorkflowService workflows,
+            PaymentCommandOutbox payments,
+            TransactionTemplate tx,
             @Value("${payment.recovery-budget:PT2M}") Duration budget) {
         if (budget.isNegative() || budget.isZero()) {
             throw new IllegalArgumentException("Positive recovery budget required");
         }
+        this.inventory = inventory;
+        this.workflows = workflows;
+        this.payments = payments;
+        this.tx = new TransactionTemplate(tx.getTransactionManager());
+        this.tx.setTimeout(10);
         this.repository = repository;
         this.holds = holds;
         this.budget = budget;
@@ -32,11 +52,22 @@ public class CheckoutService {
      * @param owner trusted session owner
      * @param key account-scoped checkout request key
      * @param holdId owned active hold
-     * @return saved checkout and durable initial handoff, without making an HTTP call
+     * @return saved checkout and durable initial payment handoff; the Inventory read occurs before local locks
      * @throws ResponseStatusException 400 invalid key, 404 ownership, 409 inactive hold or key mismatch
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
     public Creation create(UUID owner, String key, UUID holdId) {
+        validate(key);
+        var known = repository.key(owner, "CHECKOUT", key);
+        if (known.isEmpty() && holds.find(owner, holdId, false).isEmpty()) {
+            throw new ResponseStatusException(
+                    workflows.pendingHold(owner, holdId) ? HttpStatus.CONFLICT : HttpStatus.NOT_FOUND,
+                    "Hold is pending or unavailable");
+        }
+        HoldView observation = known.isPresent() ? null : inventory.hold(owner, holdId);
+        return tx.execute(s -> createLocal(owner, key, holdId, observation));
+    }
+
+    private Creation createLocal(UUID owner, String key, UUID holdId, HoldView observation) {
         validate(key);
         holds.limitWaits();
         repository.lockAccount(owner);
@@ -47,13 +78,16 @@ public class CheckoutService {
             return new Creation(get(owner, known.get().checkout()), false);
         }
 
-        var hold = hold(owner, holdId, true);
+        var hold = HoldService.response(observation);
         var existing = repository.forHold(holdId);
         boolean created = existing.isEmpty();
         UUID id;
         if (created) {
             active(owner, hold);
-            var prices = repository.prices(holdId);
+            var prices =
+                    observation.prices().stream()
+                            .map(p -> new CheckoutResponse.Price(p.seatId(), p.priceMinor()))
+                            .toList();
             long amount = 0;
             try {
                 for (var p : prices) {
@@ -64,7 +98,7 @@ public class CheckoutService {
             }
             id = UUID.randomUUID();
             repository.create(id, owner, hold, amount, prices);
-            repository.newRequest(id, null);
+            payments.requestPayment(repository.newRequest(id, null));
         } else {
             id = existing.orElseThrow();
         }
@@ -82,8 +116,15 @@ public class CheckoutService {
      * @return new durable handoff or the original successor request; payment assigns the financial ID later
      * @throws ResponseStatusException 409 for unresolved predecessor, inactive hold or changed binding
      */
-    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
     public RequestCreation retry(UUID owner, UUID checkout, UUID previous, String key) {
+        validate(key);
+        var row = owned(owner, checkout, false);
+        var known = repository.key(owner, "ATTEMPT", key);
+        HoldView observation = known.isPresent() ? null : inventory.hold(owner, row.hold());
+        return tx.execute(s -> retryLocal(owner, checkout, previous, key, observation));
+    }
+
+    private RequestCreation retryLocal(UUID owner, UUID checkout, UUID previous, String key, HoldView observation) {
         validate(key);
         holds.limitWaits();
         repository.lockAccount(owner);
@@ -107,8 +148,9 @@ public class CheckoutService {
                     || !current.phase().equals("DONE")) {
                 throw conflict("Current payment is not confirmed declined");
             }
-            active(owner, hold(owner, row.hold(), true));
+            active(owner, HoldService.response(observation));
             id = repository.newRequest(checkout, previous);
+            payments.requestPayment(id);
         } else {
             id = successor.orElseThrow();
             if (repository.request(checkout, id).isEmpty()) {
@@ -147,14 +189,6 @@ public class CheckoutService {
     }
 
     /**
-     * @return one due booking coordination operation with a crash-recovery lease
-     */
-    @Transactional(timeout = 10)
-    public List<UUID> claim() {
-        return repository.claim();
-    }
-
-    /**
      * @param id leased request
      * @return immutable command snapshot; service revalidates before applying observations
      */
@@ -178,8 +212,8 @@ public class CheckoutService {
 
     /**
      * @param work immutable command snapshot, including generation and phase for stale-result fencing
-     * @param result authenticated payment observation or null for uncertain HTTP
-     * @param deadlineRejected definitive payment API rejection before new-attempt acceptance
+     * @param result authenticated Payment snapshot, or null when no observation is available
+     * @param deadlineRejected definitive Payment rejection (DEADLINE_EXPIRED) before new-attempt acceptance
      */
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 10)
     public void apply(PaymentCommand work, PaymentObservation result, boolean deadlineRejected) {
@@ -189,7 +223,7 @@ public class CheckoutService {
         var row = repository.row(initial.checkout(), null, true).orElseThrow();
         var request = repository.request(row.id(), id).orElseThrow();
         if (!row.current().equals(id)
-                || request.phase().equals("DONE")
+                || Set.of("DONE", "INVENTORY").contains(request.phase())
                 || request.attention()
                 || request.generation() != work.generation()
                 || !request.phase().equals(work.phase())) {
@@ -211,7 +245,7 @@ public class CheckoutService {
                             && Objects.equals(result.previousPaymentId(), request.previous())
                             && (request.payment() == null || request.payment().equals(result.paymentId()));
             if (!binding) {
-                repository.attention(id, "Payment API purchase binding mismatch");
+                repository.attention(id, "Payment purchase binding mismatch");
                 return;
             }
             if (result.version() < request.version()) {
@@ -233,15 +267,8 @@ public class CheckoutService {
                 return;
             }
             if (result.status().equals("SUCCEEDED") && row.resolution().equals("OPEN")) {
-                var hold = hold(row.owner(), row.hold(), true);
-                holds.lockSeats(hold.occurrenceId(), hold.seatIds());
-                if (row.deadline().isAfter(holds.now()) && holds.activeAndOwned(row.owner(), hold.id())) {
-                    repository.confirm(row, hold);
-                    repository.phase(id, "DONE", false);
-                } else {
-                    repository.resolution(row.id(), "REFUND_REQUIRED");
-                    repository.refund(id);
-                }
+                var hold = hold(row.owner(), row.hold(), false);
+                workflows.finalizePurchase(row, hold, repository.request(row.id(), id).orElseThrow());
                 return;
             }
             if (result.status().equals("REFUNDED")
@@ -264,13 +291,12 @@ public class CheckoutService {
             repository.attention(id, "Booking payment coordination budget exhausted");
         } else {
             repository.backoff(
-                    request, result == null ? "Payment service unavailable or invalid" : "Payment observation pending");
+                    request, result == null ? "Payment observation unavailable" : "Payment observation pending");
         }
     }
 
     private void active(UUID owner, HoldResponse hold) {
-        holds.lockSeats(hold.occurrenceId(), hold.seatIds());
-        if (!holds.activeAndOwned(owner, hold.id())) {
+        if (!hold.status().equals("ACTIVE")) {
             throw conflict("Hold is no longer active and owned");
         }
     }

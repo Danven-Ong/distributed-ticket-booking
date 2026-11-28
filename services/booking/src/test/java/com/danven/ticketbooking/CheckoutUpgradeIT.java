@@ -11,7 +11,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import java.nio.file.*;
 import java.util.*;
 
-/** Exercises an already-applied V5, financial export/import and forward-only booking upgrade without resetting data. */
+/** Exercises V5 to V9 financial ownership migration; InventoryCutoverIT separately verifies V9 to V10. */
 class CheckoutUpgradeIT {
     @Test
     void preservesLegacyIdsBookingAndPriceSnapshotWhileTransferringFinancialOwnership() throws Exception {
@@ -106,7 +106,7 @@ class CheckoutUpgradeIT {
                                     Integer.class,
                                     confirmed))
                     .isEqualTo(1);
-            Flyway.configure().dataSource(bSource).load().migrate();
+            Flyway.configure().dataSource(bSource).target("9").load().migrate();
             assertThat(
                             b.queryForObject(
                                     "SELECT generation FROM booking.payment_request WHERE id=?", Long.class, attempt))

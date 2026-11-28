@@ -1,0 +1,114 @@
+package com.danven.ticketbooking;
+
+import static com.danven.ticketbooking.messaging.MessageContracts.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+import com.danven.ticketbooking.messaging.MessagingService;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Instant;
+import java.util.UUID;
+
+/** Real PostgreSQL failure windows, without a running relay competing for fixture leases. */
+@SpringBootTest(properties = {"payment.worker.enabled=false", "messaging.enabled=false"})
+@Import(TestcontainersConfiguration.class)
+class MessagingPersistenceIT {
+    @Autowired JdbcTemplate db;
+    @Autowired MessagingService messages;
+    @Autowired TransactionTemplate tx;
+
+    @Test
+    void expiredClaimIsFencedAndCannotSkipAnEarlierAggregateMessage() {
+        UUID aggregate = UUID.randomUUID();
+        try {
+            tx.executeWithoutResult(
+                    s -> {
+                        messages.enqueue(message(aggregate, 1), "fixture");
+                        messages.enqueue(message(aggregate, 2), "fixture");
+                    });
+            var old = messages.claim();
+            assertThat(old).isNotNull();
+            assertThat(messages.claim()).isNull();
+            db.update(
+                    "UPDATE messaging.outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?",
+                    old.id());
+            var replacement = messages.claim();
+            assertThat(replacement.id()).isEqualTo(old.id());
+            messages.published(old);
+            assertThat(
+                            db.queryForObject(
+                                    "SELECT published_at IS NULL FROM messaging.outbox WHERE id=?",
+                                    Boolean.class,
+                                    old.id()))
+                    .isTrue();
+            assertThat(messages.claim()).isNull();
+            messages.published(replacement);
+            var second = messages.claim();
+            assertThat(second.id()).isNotEqualTo(old.id());
+            messages.published(second);
+        } finally {
+            db.update("DELETE FROM messaging.outbox WHERE aggregate_id=?", aggregate);
+        }
+    }
+
+    @Test
+    void poisonAndDiagnosticCommitTogetherAndPublicationFailureRetainsBoth() {
+        String topic = "fixture-" + UUID.randomUUID();
+        db.execute(
+                "CREATE FUNCTION messaging.fail_diagnostic() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.topic='messaging.quarantine.v1' THEN RAISE EXCEPTION 'diagnostic-write-failed'; END IF; RETURN NEW; END $$");
+        db.execute(
+                "CREATE TRIGGER fail_diagnostic BEFORE INSERT ON messaging.outbox FOR EACH ROW EXECUTE FUNCTION messaging.fail_diagnostic()");
+        try {
+            assertThatThrownBy(() -> messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported"))
+                    .hasMessageContaining("diagnostic-write-failed");
+            assertThat(
+                            db.queryForObject(
+                                    "SELECT count(*) FROM messaging.quarantine WHERE topic=?", Integer.class, topic))
+                    .isZero();
+        } finally {
+            db.execute("DROP TRIGGER fail_diagnostic ON messaging.outbox");
+            db.execute("DROP FUNCTION messaging.fail_diagnostic()");
+        }
+        messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported");
+        var work = messages.claim();
+        assertThat(work.topic()).isEqualTo("messaging.quarantine.v1");
+        messages.failed(work);
+        assertThat(db.queryForObject("SELECT raw_body FROM messaging.quarantine WHERE topic=?", byte[].class, topic))
+                .containsExactly(1, 2, 3);
+        assertThat(
+                        db.queryForObject(
+                                "SELECT published_at IS NULL FROM messaging.outbox WHERE id=?",
+                                Boolean.class,
+                                work.id()))
+                .isTrue();
+        messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported");
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.outbox WHERE id=?", Integer.class, work.id()))
+                .isEqualTo(1);
+        db.update("DELETE FROM messaging.outbox WHERE id=?", work.id());
+        db.update("DELETE FROM messaging.quarantine WHERE topic=?", topic);
+    }
+
+    private Message message(UUID aggregate, long sequence) {
+        UUID id = UUID.randomUUID();
+        return new Message(
+                id,
+                id,
+                "Fixture",
+                1,
+                "booking",
+                "occurrence",
+                aggregate,
+                sequence,
+                id,
+                id,
+                Instant.now(),
+                new Payload(1, "0".repeat(64), null, null, null));
+    }
+}

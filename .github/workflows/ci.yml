@@ -11,9 +11,17 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
+      POSTGRES_PASSWORD: ci-smoke-test-only
       PAYMENT_DB_PASSWORD: ci-payment-database-only
+      INVENTORY_DB_PASSWORD: ci-inventory-database-only
+      INVENTORY_READ_TOKEN: ci-inventory-read-only
+      CATALOG_OPERATOR_TOKEN: ci-catalog-operator-only
+      KAFKA_ADMIN_PASSWORD: ci-kafka-admin-password
+      KAFKA_BOOKING_PASSWORD: ci-kafka-booking-password
+      KAFKA_INVENTORY_PASSWORD: ci-kafka-inventory-password
+      KAFKA_PAYMENT_PASSWORD: ci-kafka-payment-password
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +30,9 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Verify with PostgreSQL integration tests
         run: |
           chmod +x mvnw
@@ -49,9 +60,22 @@ jobs:
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
           curl --fail http://localhost:8081/health
           curl --fail http://localhost:8082/actuator/health/readiness
+      - name: Activate fresh Inventory allocator
+        shell: pwsh
+        run: |
+          ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer (docker compose ps -q postgres) -InventoryContainer (docker compose ps -q inventory-db)
+      - name: Catalog publication container smoke
+        shell: pwsh
+        run: ./.github/scripts/catalog-smoke.ps1
       - name: Checkout container smoke
         shell: pwsh
-        run: ./.github/scripts/checkout-smoke.ps1
+        run: ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
+      - name: Kafka topic and group isolation
+        shell: pwsh
+        run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
+      - name: Scan dependencies and stack images
+        shell: pwsh
+        run: ./scripts/security-scan.ps1 -ComposeProject distributed-ticket-booking
       - name: Capture container logs
         if: failure()
         run: docker compose --profile app logs --no-color
@@ -70,3 +94,4 @@ jobs:
             services/*/target/surefire-reports/
             services/*/target/failsafe-reports/
             .cache/service-tests/
+            .cache/security/*.json
