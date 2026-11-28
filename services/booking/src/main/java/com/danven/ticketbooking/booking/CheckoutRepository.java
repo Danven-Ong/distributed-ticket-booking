@@ -323,12 +323,18 @@ class CheckoutRepository {
                 .update();
     }
 
-    /** @return up to 16 aged requests, each pushed five seconds ahead and counted as one status query */
+    /**
+     * Locks the checkout before its request, the same order as result application, and skips checkouts another
+     * transaction holds; locking the request first deadlocked with the result listener.
+     *
+     * @return up to 16 aged requests, each pushed five seconds ahead and counted as one status query
+     */
     List<UUID> claim() {
         return jdbc.sql(
                         """
-                WITH due AS (SELECT id FROM booking.payment_request WHERE phase NOT IN ('DONE','INVENTORY') AND NOT action_required
-                  AND next_poll_at<=clock_timestamp() ORDER BY next_poll_at LIMIT 16 FOR UPDATE SKIP LOCKED)
+                WITH due AS (SELECT r.id FROM booking.checkout c JOIN booking.payment_request r ON r.checkout_id=c.id
+                  WHERE r.phase NOT IN ('DONE','INVENTORY') AND NOT r.action_required AND r.next_poll_at<=clock_timestamp()
+                  ORDER BY r.next_poll_at LIMIT 16 FOR UPDATE OF c, r SKIP LOCKED)
                 UPDATE booking.payment_request r SET poll_count=poll_count+1,next_poll_at=clock_timestamp()+interval '5 seconds'
                 FROM due WHERE r.id=due.id RETURNING r.id
                 """)

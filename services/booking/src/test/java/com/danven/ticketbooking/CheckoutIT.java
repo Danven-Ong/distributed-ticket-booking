@@ -184,6 +184,16 @@ class CheckoutIT {
 
     @BeforeEach
     void resetFault() throws Exception {
+        // A failed test may exit while it has a process stopped; restore them so failures stay isolated.
+        if (!providerProcess.isAlive()) {
+            providerProcess = ServiceProcesses.start("payment-simulator", providerPort, providerEnvironment(), "/health");
+        }
+        if (!paymentProcess.isAlive()) {
+            paymentProcess = startPayment(paymentPort);
+        }
+        if (!otherPaymentProcess.isAlive()) {
+            otherPaymentProcess = startPayment(otherPaymentPort);
+        }
         fault("SUCCESS", 0, false, false);
         var results = listeners.getListenerContainer("payment-result-listener");
         if (!results.isRunning()) {
@@ -513,6 +523,42 @@ class CheckoutIT {
                     request);
             awaitCheckout(alice, checkout, "CONFIRMED");
             assertThat(paymentId(alice.get(checkout))).isEqualTo(payment);
+        }
+    }
+
+    @Test
+    void reconciliationSkipsCheckoutLockedByResultApplication() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            fault("SUCCESS", 60000, false, false);
+            var c = tree(alice.create(hold(alice, 1), key()));
+            UUID checkout = id(c), request = requestId(c);
+            UUID payment = awaitAssigned(alice, checkout);
+            awaitProvider(payment, "PENDING");
+            try (var blocker = source.getConnection()) {
+                // Holds the checkout lock the way result application does before touching the request.
+                blocker.setAutoCommit(false);
+                try (var lock = blocker.prepareStatement("SELECT id FROM booking.checkout WHERE id=? FOR UPDATE")) {
+                    lock.setObject(1, checkout);
+                    lock.executeQuery().close();
+                }
+                jdbc.update(
+                        "UPDATE booking.payment_request SET poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
+                        request);
+                // Claiming the request first would wait on the checkout lock (the CI deadlock); it must skip instead.
+                CompletableFuture.runAsync(workflow::reconcile).get(3, TimeUnit.SECONDS);
+                assertThat(service.work(request).attention()).isFalse();
+                assertThat(jdbc.queryForObject(
+                                "SELECT poll_count FROM booking.payment_request WHERE id=?", Integer.class, request))
+                        .isEqualTo(24);
+                blocker.rollback();
+            }
+            workflow.reconcile();
+            assertThat(service.work(request).attention()).isTrue();
+            ledger.update("UPDATE simulator.payment SET complete_at=clock_timestamp() WHERE id=?", payment);
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=FALSE,phase_started_at=clock_timestamp(),next_poll_at=clock_timestamp(),poll_count=0 WHERE id=?",
+                    request);
+            awaitCheckout(alice, checkout, "CONFIRMED");
         }
     }
 
