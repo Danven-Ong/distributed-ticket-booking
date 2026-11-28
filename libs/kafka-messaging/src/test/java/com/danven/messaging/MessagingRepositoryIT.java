@@ -1,0 +1,189 @@
+package com.danven.messaging;
+
+import static org.assertj.core.api.Assertions.*;
+
+import org.junit.jupiter.api.*;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Outbox claim order, lease fencing, sequences, receipts and quarantine against real PostgreSQL. */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
+class MessagingRepositoryIT {
+    static final String FACTS = "checkout-facts";
+    final PostgreSQLContainer postgres = new PostgreSQLContainer(DockerImageName.parse("postgres:18.6-alpine"));
+    JdbcTemplate db;
+    TransactionTemplate tx;
+    OutboxService outbox;
+    MessageReceiptService receipts;
+
+    @BeforeAll
+    void start() throws Exception {
+        postgres.start();
+        var source = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+        try (var connection = source.getConnection()) {
+            ScriptUtils.executeSqlScript(connection, new ClassPathResource("messaging-schema.sql"));
+        }
+        db = new JdbcTemplate(source);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(source));
+        var repository = new MessagingRepository(db, List.of(FACTS));
+        outbox = new OutboxService(repository, tx);
+        receipts = new MessageReceiptService(repository, tx, new ObjectMapper());
+    }
+
+    @AfterAll
+    void stop() {
+        postgres.stop();
+    }
+
+    @BeforeEach
+    void empty() {
+        db.execute(
+                "TRUNCATE messaging.outbox, messaging.outgoing_sequence, messaging.receipt, messaging.stream_position,"
+                        + " messaging.quarantine");
+    }
+
+    @Test
+    void sequencesAreContiguousPerStreamAndAggregate() {
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        tx.executeWithoutResult(
+                s -> {
+                    assertThat(outbox.nextSequence("checkout", a)).isEqualTo(1);
+                    assertThat(outbox.nextSequence("checkout", a)).isEqualTo(2);
+                    assertThat(outbox.nextSequence(FACTS, a)).isEqualTo(1);
+                    assertThat(outbox.nextSequence("checkout", b)).isEqualTo(1);
+                });
+        assertThat(tx.<Long>execute(s -> outbox.nextSequence("checkout", a))).isEqualTo(3L);
+    }
+
+    @Test
+    void laterSequenceWaitsForItsStreamHeadAndDeferredStreamsWaitForCoordination() {
+        UUID checkout = UUID.randomUUID();
+        UUID fact = stage(FACTS, checkout, 1);
+        UUID first = stage("checkout", checkout, 1);
+        UUID second = stage("checkout", checkout, 2);
+
+        var claimed = outbox.claim();
+        assertThat(claimed.id()).as("coordination before an earlier-queued fact").isEqualTo(first);
+        assertThat(outbox.claim().id()).as("other streams are not blocked").isEqualTo(fact);
+        assertThat(outbox.claim()).as("sequence 2 waits until sequence 1 is published").isNull();
+
+        outbox.published(claimed);
+        assertThat(outbox.claim().id()).isEqualTo(second);
+    }
+
+    @Test
+    void expiredLeaseIsReclaimedAndTheStaleWorkerCannotAcknowledgeIt() {
+        UUID id = stage("checkout", UUID.randomUUID(), 1);
+        var stale = outbox.claim();
+        assertThat(outbox.claim()).as("an active lease excludes other relays").isNull();
+        db.update("UPDATE messaging.outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?", id);
+
+        var replacement = outbox.claim();
+        assertThat(replacement.lease()).isNotEqualTo(stale.lease());
+        outbox.published(stale);
+        assertThat(publishedAt(id)).as("stale lease is fenced").isNull();
+
+        outbox.failed(replacement);
+        assertThat(outbox.claim()).as("failed delivery is deferred, not dropped").isNull();
+        outbox.published(replacement);
+        assertThat(publishedAt(id)).isNotNull();
+        assertThat(outbox.diagnostics().get("pending_count")).isEqualTo(0L);
+    }
+
+    @Test
+    void duplicateIsSkippedAndReusedIdentityOrSequenceIsRejected() {
+        UUID id = UUID.randomUUID(), aggregate = UUID.randomUUID();
+        var effects = new AtomicInteger();
+        byte[] raw = bytes("first");
+
+        receipts.receive(raw, id, "booking:checkout", aggregate, 1, effects::incrementAndGet);
+        receipts.receive(raw, id, "booking:checkout", aggregate, 1, effects::incrementAndGet);
+        assertThat(effects).as("exact duplicate commits nothing").hasValue(1);
+
+        assertThatThrownBy(
+                        () -> receipts.receive(bytes("other"), id, "booking:checkout", aggregate, 1, effects::get))
+                .isInstanceOf(InvalidMessageException.class)
+                .hasMessageContaining("different bytes");
+        assertThatThrownBy(
+                        () ->
+                                receipts.receive(
+                                        bytes("other"),
+                                        UUID.randomUUID(),
+                                        "booking:checkout",
+                                        aggregate,
+                                        1,
+                                        effects::incrementAndGet))
+                .isInstanceOf(InvalidMessageException.class)
+                .hasMessageContaining("old stream sequence");
+        assertThat(effects).hasValue(1);
+    }
+
+    @Test
+    void gapAndFailedEffectRollBackTheReceiptSoTheRetryCanApply() {
+        UUID aggregate = UUID.randomUUID(), second = UUID.randomUUID(), first = UUID.randomUUID();
+        var effects = new AtomicInteger();
+
+        assertThatThrownBy(() -> receipts.receive(bytes("2"), second, "s", aggregate, 2, effects::incrementAndGet))
+                .isInstanceOf(SequenceGapException.class);
+        assertThatThrownBy(
+                        () ->
+                                receipts.receive(
+                                        bytes("1"),
+                                        first,
+                                        "s",
+                                        aggregate,
+                                        1,
+                                        () -> {
+                                            throw new IllegalStateException("database down");
+                                        }))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.receipt", Long.class)).isZero();
+
+        receipts.receive(bytes("1"), first, "s", aggregate, 1, effects::incrementAndGet);
+        receipts.receive(bytes("2"), second, "s", aggregate, 2, effects::incrementAndGet);
+        assertThat(effects).hasValue(2);
+    }
+
+    @Test
+    void quarantineKeepsFirstRecordAndStagesOneDiagnostic() {
+        receipts.quarantine("inventory.results.v1", 2, 40, null, "x".repeat(300));
+        receipts.quarantine("inventory.results.v1", 2, 40, bytes("retry"), "second reason");
+
+        assertThat(db.queryForObject("SELECT octet_length(raw_body) FROM messaging.quarantine", Integer.class))
+                .isZero();
+        assertThat(db.queryForObject("SELECT length(reason) FROM messaging.quarantine", Integer.class))
+                .isEqualTo(200);
+        var diagnostic = outbox.claim();
+        assertThat(diagnostic.topic()).isEqualTo("messaging.quarantine.v1");
+        assertThat(diagnostic.body()).contains("\"offset\":40").contains("MessageQuarantined");
+        assertThat(outbox.claim()).isNull();
+        assertThat(outbox.diagnostics().get("quarantine_count")).isEqualTo(1L);
+    }
+
+    private UUID stage(String stream, UUID aggregate, long sequence) {
+        UUID id = UUID.randomUUID();
+        tx.executeWithoutResult(s -> outbox.enqueue(id, stream, aggregate, sequence, "t", "{}"));
+        return id;
+    }
+
+    private Object publishedAt(UUID id) {
+        return db.queryForObject("SELECT published_at FROM messaging.outbox WHERE id=?", Object.class, id);
+    }
+
+    private static byte[] bytes(String text) {
+        return text.getBytes(StandardCharsets.UTF_8);
+    }
+}

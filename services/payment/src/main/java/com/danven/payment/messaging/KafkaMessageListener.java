@@ -49,7 +49,7 @@ public class KafkaMessageListener {
                                     message.correlationId());
                         }
                     });
-        } catch (PaymentMessageContracts.Invalid invalid) {
+        } catch (com.danven.messaging.InvalidMessageException invalid) {
             messages.quarantine(
                     record.topic(), record.partition(), record.offset(), record.value(), invalid.getMessage());
             log.warn(

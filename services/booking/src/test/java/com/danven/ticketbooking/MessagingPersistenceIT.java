@@ -4,6 +4,7 @@ import static com.danven.ticketbooking.messaging.MessageContracts.*;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.messaging.OutboxService;
 import com.danven.ticketbooking.messaging.MessagingService;
 
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,7 @@ import java.util.UUID;
 class MessagingPersistenceIT {
     @Autowired JdbcTemplate db;
     @Autowired MessagingService messages;
+    @Autowired OutboxService outbox;
     @Autowired TransactionTemplate tx;
 
     @Test
@@ -33,26 +35,26 @@ class MessagingPersistenceIT {
                         messages.enqueue(message(aggregate, 1), "fixture");
                         messages.enqueue(message(aggregate, 2), "fixture");
                     });
-            var old = messages.claim();
+            var old = outbox.claim();
             assertThat(old).isNotNull();
-            assertThat(messages.claim()).isNull();
+            assertThat(outbox.claim()).isNull();
             db.update(
                     "UPDATE messaging.outbox SET lease_until=clock_timestamp()-interval '1 second' WHERE id=?",
                     old.id());
-            var replacement = messages.claim();
+            var replacement = outbox.claim();
             assertThat(replacement.id()).isEqualTo(old.id());
-            messages.published(old);
+            outbox.published(old);
             assertThat(
                             db.queryForObject(
                                     "SELECT published_at IS NULL FROM messaging.outbox WHERE id=?",
                                     Boolean.class,
                                     old.id()))
                     .isTrue();
-            assertThat(messages.claim()).isNull();
-            messages.published(replacement);
-            var second = messages.claim();
+            assertThat(outbox.claim()).isNull();
+            outbox.published(replacement);
+            var second = outbox.claim();
             assertThat(second.id()).isNotEqualTo(old.id());
-            messages.published(second);
+            outbox.published(second);
         } finally {
             db.update("DELETE FROM messaging.outbox WHERE aggregate_id=?", aggregate);
         }
@@ -70,13 +72,13 @@ class MessagingPersistenceIT {
                             UUID.randomUUID(),
                             checkout));
             tx.executeWithoutResult(s -> messages.enqueue(message(aggregate, 1), "fixture"));
-            var first = messages.claim();
+            var first = outbox.claim();
             assertThat(first.aggregate()).isEqualTo(aggregate);
-            messages.published(first);
-            var second = messages.claim();
+            outbox.published(first);
+            var second = outbox.claim();
             assertThat(second.aggregate()).isEqualTo(checkout);
             assertThat(second.topic()).isEqualTo("booking.facts.v1");
-            messages.published(second);
+            outbox.published(second);
         } finally {
             db.update("DELETE FROM messaging.outbox WHERE aggregate_id IN (?,?)", checkout, aggregate);
         }
@@ -101,9 +103,9 @@ class MessagingPersistenceIT {
             db.execute("DROP FUNCTION messaging.fail_diagnostic()");
         }
         messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported");
-        var work = messages.claim();
+        var work = outbox.claim();
         assertThat(work.topic()).isEqualTo("messaging.quarantine.v1");
-        messages.failed(work);
+        outbox.failed(work);
         assertThat(db.queryForObject("SELECT raw_body FROM messaging.quarantine WHERE topic=?", byte[].class, topic))
                 .containsExactly(1, 2, 3);
         assertThat(

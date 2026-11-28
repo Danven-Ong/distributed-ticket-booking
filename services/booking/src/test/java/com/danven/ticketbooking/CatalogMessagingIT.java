@@ -285,7 +285,7 @@ class CatalogMessagingIT {
                         message.payload());
         assertThatThrownBy(
                         () -> messages.receive(json.writeValueAsBytes(gap), aggregate.toString(), "inventory", m -> {}))
-                .isInstanceOf(Gap.class);
+                .isInstanceOf(com.danven.messaging.SequenceGapException.class);
     }
 
     @Test

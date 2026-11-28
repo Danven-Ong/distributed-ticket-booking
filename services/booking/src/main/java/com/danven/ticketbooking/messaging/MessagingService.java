@@ -2,11 +2,10 @@ package com.danven.ticketbooking.messaging;
 
 import static com.danven.ticketbooking.messaging.MessageContracts.*;
 
-import com.danven.messaging.OutboxDelivery;
-import com.danven.messaging.OutboxStore;
+import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.OutboxService;
 
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -15,17 +14,21 @@ import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-/** Validates messages and coordinates atomic receipt/effects/outbox work; SQL belongs to MessagingRepository. */
+/** Service message contracts: validates envelopes and builds outgoing messages over the shared outbox/receipts. */
 @Service
-public class MessagingService implements OutboxStore {
-    private final MessagingRepository repository;
-    private final TransactionTemplate tx;
+public class MessagingService {
+    private final OutboxService outbox;
+    private final MessageReceiptService receipts;
     private final ObjectMapper json;
 
-    public MessagingService(MessagingRepository repository, TransactionTemplate tx, ObjectMapper json) {
-        this.repository = repository;
-        this.tx = new TransactionTemplate(tx.getTransactionManager());
-        this.tx.setTimeout(10);
+    /**
+     * @param outbox shared outbox over this service's messaging schema
+     * @param receipts shared receipt, ordering and quarantine handling
+     * @param json wire serializer
+     */
+    public MessagingService(OutboxService outbox, MessageReceiptService receipts, ObjectMapper json) {
+        this.outbox = outbox;
+        this.receipts = receipts;
         this.json = json;
     }
 
@@ -37,8 +40,9 @@ public class MessagingService implements OutboxStore {
      * @return saved message identity
      */
     public UUID enqueue(Message message, String topic) {
-        repository.enqueue(
+        outbox.enqueue(
                 message.messageId(),
+                "occurrence",
                 message.aggregateId(),
                 message.sequence(),
                 topic,
@@ -69,43 +73,14 @@ public class MessagingService implements OutboxStore {
                         "booking",
                         stream,
                         aggregate,
-                        repository.nextSequence(stream, aggregate),
+                        outbox.nextSequence(stream, aggregate),
                         correlation,
                         cause,
                         allocation.decidedAt() == null ? allocation.requestedAt() : allocation.decidedAt(),
                         new Payload(version, hash, null, outcome, reason, allocation));
-        repository.enqueueWorkflow(
+        outbox.enqueue(
                 id, stream, aggregate, message.sequence(), "inventory.commands.v1", json.writeValueAsString(message));
         return id;
-    }
-
-    @Override
-    public Map<String, Object> diagnostics() {
-        return repository.diagnostics();
-    }
-
-    /**
-     * @return one earliest-per-aggregate message under a 30-second expiring, fenced lease, or null
-     */
-    @Override
-    public OutboxDelivery claim() {
-        return tx.execute(s -> repository.claim(UUID.randomUUID()));
-    }
-
-    /**
-     * @param work original lease; obsolete workers cannot acknowledge replacement leases
-     */
-    @Override
-    public void published(OutboxDelivery work) {
-        repository.published(work);
-    }
-
-    /**
-     * @param work failed delivery; preserve its identity and defer publication
-     */
-    @Override
-    public void failed(OutboxDelivery work) {
-        repository.failed(work);
     }
 
     /**
@@ -116,7 +91,7 @@ public class MessagingService implements OutboxStore {
      * @param expectedProducer trusted topic writer
      * @param effect domain handler participating in this same database transaction
      * @throws Invalid malformed or conflicting contract
-     * @throws Gap missing predecessor
+     * @throws com.danven.messaging.SequenceGapException missing predecessor
      */
     public void receive(byte[] raw, String key, String expectedProducer, Consumer<Message> effect) {
         receive(raw, key, expectedProducer, null, effect);
@@ -131,7 +106,7 @@ public class MessagingService implements OutboxStore {
      * @param topic source topic, or null for direct transaction tests
      * @param effect domain work in the same transaction
      * @throws Invalid unsupported topic, type, producer or envelope
-     * @throws Gap missing predecessor; retry without advancing the source offset
+     * @throws com.danven.messaging.SequenceGapException missing predecessor; retry without advancing the offset
      */
     public void receive(byte[] raw, String key, String expectedProducer, String topic, Consumer<Message> effect) {
         Message message;
@@ -148,7 +123,8 @@ public class MessagingService implements OutboxStore {
                 "occurrence".equals(message.aggregateType())
                         ? message.producer()
                         : message.producer() + ":" + message.aggregateType();
-        commit(raw, message.messageId(), source, message.aggregateId(), message.sequence(), () -> effect.accept(message));
+        receipts.receive(
+                raw, message.messageId(), source, message.aggregateId(), message.sequence(), () -> effect.accept(message));
     }
 
     /**
@@ -170,12 +146,12 @@ public class MessagingService implements OutboxStore {
             PaymentMessageContracts.Payload payload) {
         UUID id = UUID.randomUUID();
         UUID checkout = payload.checkoutId();
-        long sequence = repository.nextSequence(PAYMENT_STREAM, checkout);
+        long sequence = outbox.nextSequence(PAYMENT_STREAM, checkout);
         var message =
                 new PaymentMessageContracts.Message(
                         id, operation, type, 1, "booking", "checkout", checkout, sequence, correlation, id, occurredAt,
                         payload);
-        repository.enqueueWorkflow(
+        outbox.enqueue(
                 id,
                 PAYMENT_STREAM,
                 checkout,
@@ -194,7 +170,7 @@ public class MessagingService implements OutboxStore {
      * @param topic source topic, or null for direct transaction tests
      * @param effect domain work in the same transaction
      * @throws Invalid malformed envelope, unsupported topic/type/producer, or reused identity
-     * @throws Gap missing predecessor; retry without advancing the source offset
+     * @throws com.danven.messaging.SequenceGapException missing predecessor; retry without advancing the offset
      */
     public void receivePayment(
             byte[] raw, String key, String topic, Consumer<PaymentMessageContracts.Message> effect) {
@@ -209,7 +185,7 @@ public class MessagingService implements OutboxStore {
                 && (!PaymentMessageContracts.RESULT_TOPIC.equals(topic) || !PAYMENT_RESULTS.contains(message.type()))) {
             throw new Invalid("Message not allowed on source topic");
         }
-        commit(
+        receipts.receive(
                 raw,
                 message.messageId(),
                 "payment:checkout",
@@ -229,7 +205,7 @@ public class MessagingService implements OutboxStore {
      */
     public UUID checkoutFact(
             UUID checkout, java.time.Instant occurredAt, Supplier<CheckoutFactContracts.CheckoutFact> state) {
-        long sequence = repository.nextSequence(CheckoutFactContracts.STREAM, checkout);
+        long sequence = outbox.nextSequence(CheckoutFactContracts.STREAM, checkout);
         UUID id =
                 UUID.nameUUIDFromBytes(
                         ("CheckoutFact:" + checkout + ":" + sequence).getBytes(StandardCharsets.UTF_8));
@@ -247,7 +223,7 @@ public class MessagingService implements OutboxStore {
                         id,
                         occurredAt,
                         state.get());
-        repository.enqueueWorkflow(
+        outbox.enqueue(
                 id,
                 CheckoutFactContracts.STREAM,
                 checkout,
@@ -291,31 +267,6 @@ public class MessagingService implements OutboxStore {
         }
     }
 
-    private void commit(byte[] raw, UUID messageId, String source, UUID aggregate, long sequence, Runnable effect) {
-        tx.executeWithoutResult(
-                s -> {
-                    String hash = java.util.HexFormat.of().formatHex(digest(raw));
-                    int inserted = repository.insertReceipt(messageId, hash);
-                    if (inserted == 0) {
-                        String prior = repository.receiptHash(messageId);
-                        if (!hash.equals(prior)) {
-                            throw new Invalid("Message identity reused with different bytes");
-                        }
-                        return;
-                    }
-                    repository.initializeStream(source, aggregate);
-                    long prior = repository.lockStream(source, aggregate);
-                    if (sequence > prior + 1) {
-                        throw new Gap();
-                    }
-                    if (sequence <= prior) {
-                        throw new Invalid("Different message reuses an old stream sequence");
-                    }
-                    effect.run();
-                    repository.advanceStream(source, aggregate, sequence);
-                });
-    }
-
     private void validateTopic(Message m, String topic) {
         boolean allowed =
                 switch (topic) {
@@ -331,14 +282,6 @@ public class MessagingService implements OutboxStore {
                 };
         if (!allowed) {
             throw new Invalid("Message not allowed on source topic");
-        }
-    }
-
-    private static byte[] digest(byte[] raw) {
-        try {
-            return java.security.MessageDigest.getInstance("SHA-256").digest(raw);
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
         }
     }
 
@@ -375,38 +318,6 @@ public class MessagingService implements OutboxStore {
      * @param reason failure diagnostic; persistence errors propagate for retry
      */
     public void quarantine(String topic, int partition, long offset, byte[] raw, String reason) {
-        tx.executeWithoutResult(
-                s -> {
-                    int saved =
-                            repository.insertQuarantine(
-                                    topic,
-                                    partition,
-                                    offset,
-                                    raw == null ? new byte[0] : raw,
-                                    reason.substring(0, Math.min(200, reason.length())));
-                    if (saved == 1) {
-                        UUID id =
-                                UUID.nameUUIDFromBytes(
-                                        (topic + ":" + partition + ":" + offset).getBytes(StandardCharsets.UTF_8));
-                        String body =
-                                json.writeValueAsString(
-                                        Map.of(
-                                                "schemaVersion",
-                                                1,
-                                                "type",
-                                                "MessageQuarantined",
-                                                "messageId",
-                                                id,
-                                                "sourceTopic",
-                                                topic,
-                                                "partition",
-                                                partition,
-                                                "offset",
-                                                offset,
-                                                "reason",
-                                                reason));
-                        repository.insertDiagnostic(id, body);
-                    }
-                });
+        receipts.quarantine(topic, partition, offset, raw, reason);
     }
 }

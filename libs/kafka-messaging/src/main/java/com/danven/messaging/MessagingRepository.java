@@ -1,31 +1,34 @@
-package com.danven.payment.messaging;
-
-import com.danven.messaging.OutboxDelivery;
+package com.danven.messaging;
 
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.Map;
 import java.util.UUID;
 
-/** Owned messaging SQL. Callers coordinate transactions; this repository never commits or performs network calls. */
-@Repository
+/**
+ * Messaging SQL over the calling service's own {@code messaging} schema: outbox, outgoing sequences, receipts, stream
+ * positions and quarantine. Callers own transactions; this repository never commits or performs network calls.
+ */
 public class MessagingRepository {
     private final JdbcTemplate db;
+    private final String[] deferredStreams;
 
     /**
      * @param db service-owned datasource access; messaging statements keep a five-second timeout
+     * @param deferredStreams stream types claimed only after every other eligible message, such as projection facts
      */
-    public MessagingRepository(JdbcTemplate db) {
+    public MessagingRepository(JdbcTemplate db, Collection<String> deferredStreams) {
         this.db = new JdbcTemplate(db.getDataSource());
         this.db.setQueryTimeout(5);
+        this.deferredStreams = deferredStreams.toArray(String[]::new);
     }
 
     /**
      * Queues a message in a scoped stream inside the caller's business transaction.
      *
      * @param id stable outgoing message identity
-     * @param stream stream type, such as checkout or quarantine
+     * @param stream stream type, such as occurrence, checkout or quarantine
      * @param aggregate routing identity
      * @param sequence contiguous positive sequence within the stream
      * @param topic destination topic
@@ -60,10 +63,10 @@ public class MessagingRepository {
     }
 
     /**
-     * Projection facts sort after coordination messages, so a fact backlog (such as the backfill) never delays
-     * workflow commands or results.
+     * Deferred streams sort after coordination messages, so a fact backlog (such as a backfill) never delays workflow
+     * commands or results.
      *
-     * @param lease new fencing identity allocated by the service
+     * @param lease new fencing identity allocated by the caller
      * @return earliest eligible stream head with a 30-second lease, or null; caller owns the claim transaction
      */
     public OutboxDelivery claim(UUID lease) {
@@ -75,7 +78,7 @@ public class MessagingRepository {
                           WHERE o.published_at IS NULL AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
                             AND NOT EXISTS(SELECT 1 FROM messaging.outbox p WHERE p.stream_type=o.stream_type AND p.aggregate_id=o.aggregate_id
                                            AND p.sequence<o.sequence AND p.published_at IS NULL)
-                          ORDER BY o.stream_type='payment-facts',o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+                          ORDER BY o.stream_type=ANY(?),o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
                         ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
                         FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
                         """,
@@ -86,6 +89,7 @@ public class MessagingRepository {
                                         r.getString(3),
                                         r.getString(4),
                                         lease),
+                        deferredStreams,
                         lease);
         return rows.isEmpty() ? null : rows.getFirst();
     }
@@ -145,39 +149,39 @@ public class MessagingRepository {
     }
 
     /**
-     * @param producer scoped source stream
+     * @param source scoped source stream
      * @param aggregate source aggregate; creates its initial position if missing
      */
-    public void initializeStream(String producer, UUID aggregate) {
+    public void initializeStream(String source, UUID aggregate) {
         db.update(
                 "INSERT INTO messaging.stream_position(producer,aggregate_id) VALUES (?,?) ON CONFLICT DO NOTHING",
-                producer,
+                source,
                 aggregate);
     }
 
     /**
-     * @param producer scoped source stream
+     * @param source scoped source stream
      * @param aggregate source aggregate
      * @return applied sequence, locked until the caller transaction ends
      */
-    public long lockStream(String producer, UUID aggregate) {
+    public long lockStream(String source, UUID aggregate) {
         return db.queryForObject(
                 "SELECT sequence FROM messaging.stream_position WHERE producer=? AND aggregate_id=? FOR UPDATE",
                 Long.class,
-                producer,
+                source,
                 aggregate);
     }
 
     /**
-     * @param producer scoped source stream
+     * @param source scoped source stream
      * @param aggregate locked source aggregate
      * @param sequence successfully applied sequence
      */
-    public void advanceStream(String producer, UUID aggregate, long sequence) {
+    public void advanceStream(String source, UUID aggregate, long sequence) {
         db.update(
                 "UPDATE messaging.stream_position SET sequence=? WHERE producer=? AND aggregate_id=?",
                 sequence,
-                producer,
+                source,
                 aggregate);
     }
 
@@ -185,7 +189,7 @@ public class MessagingRepository {
      * @param topic source topic
      * @param partition source partition
      * @param offset source offset
-     * @param raw original bytes, normalized by the service if absent
+     * @param raw original bytes, normalized by the caller if absent
      * @param reason diagnostic limited to the column length
      * @return one for a new quarantine record, zero if these source coordinates were already retained
      */

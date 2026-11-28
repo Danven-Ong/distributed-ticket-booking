@@ -3,8 +3,10 @@ package com.danven.ticketbooking.messaging;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.OutboxService;
+
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -27,10 +29,10 @@ class CheckoutFactContractsTest {
 
     @Test
     void stagedFactUsesCheckoutStreamKeyAndVersionDerivedIdentity() {
-        var repository = mock(MessagingRepository.class);
-        var messages = new MessagingService(repository, mock(TransactionTemplate.class), json);
+        var outbox = mock(OutboxService.class);
+        var messages = new MessagingService(outbox, mock(MessageReceiptService.class), json);
         UUID checkout = UUID.randomUUID();
-        when(repository.nextSequence(CheckoutFactContracts.STREAM, checkout)).thenReturn(4L);
+        when(outbox.nextSequence(CheckoutFactContracts.STREAM, checkout)).thenReturn(4L);
         var fact =
                 new CheckoutFactContracts.CheckoutFact(
                         checkout, UUID.randomUUID(), 1, 500, "SGD", "OPEN", null, null, null, Instant.EPOCH);
@@ -39,8 +41,8 @@ class CheckoutFactContractsTest {
 
         assertThat(id).isEqualTo(UUID.nameUUIDFromBytes(("CheckoutFact:" + checkout + ":4").getBytes()));
         var body = org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(repository)
-                .enqueueWorkflow(
+        verify(outbox)
+                .enqueue(
                         eq(id),
                         eq(CheckoutFactContracts.STREAM),
                         eq(checkout),
@@ -55,15 +57,15 @@ class CheckoutFactContractsTest {
 
     @Test
     void stateIsReadOnlyAfterTheSequenceLockIsTaken() {
-        var repository = mock(MessagingRepository.class);
-        var messages = new MessagingService(repository, mock(TransactionTemplate.class), json);
+        var outbox = mock(OutboxService.class);
+        var messages = new MessagingService(outbox, mock(MessageReceiptService.class), json);
         UUID checkout = UUID.randomUUID();
-        var order = inOrder(repository);
+        var order = inOrder(outbox);
         messages.checkoutFact(
                 checkout,
                 Instant.EPOCH,
                 () -> {
-                    order.verify(repository).nextSequence(CheckoutFactContracts.STREAM, checkout);
+                    order.verify(outbox).nextSequence(CheckoutFactContracts.STREAM, checkout);
                     return new CheckoutFactContracts.CheckoutFact(
                             checkout, UUID.randomUUID(), 1, 1, "SGD", "OPEN", null, null, null, Instant.EPOCH);
                 });

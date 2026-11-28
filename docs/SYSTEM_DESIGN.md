@@ -384,9 +384,12 @@ from facts.
 and outgoing messages in one transaction. Spring Kafka listeners commit the offset
 only after the database commit. A failure pauses and retries only its partition, with
 no skip on exhaustion. A separate relay publishes stored bytes in bounded batches.
-The relay, Kafka transport settings and partition retry live in the shared
-[`libs/kafka-messaging`](../libs/kafka-messaging) library. Each service still owns its
-outbox tables, contracts, validation and handlers, and runs its own relay.
+The outbox, receipt and quarantine SQL, the relay, Kafka transport settings and
+partition retry live in the shared [`libs/kafka-messaging`](../libs/kafka-messaging)
+library. It runs against each service's own `messaging` schema; each service still owns
+those tables and migrations, its contracts, validation and handlers, and runs its own
+relay. Fact streams listed in `messaging.deferred-streams` are claimed after workflow
+messages.
 
 **Quarantine.** Malformed, unsupported or conflicting messages are stored in
 `messaging.quarantine` with raw bytes and source coordinates. Sequence gaps block

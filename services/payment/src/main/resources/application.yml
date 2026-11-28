@@ -44,6 +44,8 @@ messaging:
   enabled: true
   relay-max-records: 16
   relay-budget: PT0.25S
+  # Projection facts are claimed after workflow messages, so a fact backlog never delays coordination.
+  deferred-streams: payment-facts
   bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
   username: payment
   password: ${KAFKA_PAYMENT_PASSWORD:}
