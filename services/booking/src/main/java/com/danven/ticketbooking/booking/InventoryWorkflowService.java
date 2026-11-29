@@ -20,6 +20,7 @@ public class InventoryWorkflowService implements MessageHandler {
     private final CheckoutRepository checkouts;
     private final CancellationRepository cancellations;
     private final PaymentCommandOutbox payments;
+    private final CheckoutFactOutbox facts;
     private final ObjectMapper json;
 
     public InventoryWorkflowService(
@@ -29,6 +30,7 @@ public class InventoryWorkflowService implements MessageHandler {
             CheckoutRepository checkouts,
             CancellationRepository cancellations,
             PaymentCommandOutbox payments,
+            CheckoutFactOutbox facts,
             ObjectMapper json) {
         this.operations = operations;
         this.messages = messages;
@@ -36,6 +38,7 @@ public class InventoryWorkflowService implements MessageHandler {
         this.checkouts = checkouts;
         this.cancellations = cancellations;
         this.payments = payments;
+        this.facts = facts;
         this.json = json;
     }
 
@@ -209,9 +212,11 @@ public class InventoryWorkflowService implements MessageHandler {
                             holds.find(c.ownerId(), c.holdId(), false).orElseThrow(),
                             c.bookingId(),
                             a.decidedAt());
+                    facts.changed(checkout.id());
                     checkouts.phase(request.id(), "DONE", false);
                 } else {
                     checkouts.resolution(checkout.id(), "REFUND_REQUIRED");
+                    facts.changed(checkout.id());
                     payments.startRefund(request.id());
                 }
             }
@@ -219,6 +224,7 @@ public class InventoryWorkflowService implements MessageHandler {
                 if (accepted) {
                     cancellations.cancel(c.bookingId(), a.decidedAt(), op.id());
                     checkouts.resolution(checkout.id(), "CANCELLED");
+                    facts.changed(checkout.id());
                     payments.startRefund(checkout.current());
                 }
             }

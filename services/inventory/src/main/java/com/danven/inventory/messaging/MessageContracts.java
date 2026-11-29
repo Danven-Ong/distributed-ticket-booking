@@ -173,12 +173,9 @@ public final class MessageContracts {
     }
 
     /** Explicit contract rejection; persistence and infrastructure exceptions must remain retryable. */
-    public static final class Invalid extends RuntimeException {
+    public static final class Invalid extends com.danven.messaging.InvalidMessageException {
         public Invalid(String reason) {
             super(reason);
         }
     }
-
-    /** A future sequence must wait for its predecessor, without acknowledging its offset. */
-    public static final class Gap extends RuntimeException {}
 }

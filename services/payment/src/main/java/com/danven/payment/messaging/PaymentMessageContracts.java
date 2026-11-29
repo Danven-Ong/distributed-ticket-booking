@@ -109,7 +109,7 @@ public final class PaymentMessageContracts {
             UUID refundId) {}
 
     /** Explicit contract rejection, quarantined; persistence and infrastructure exceptions remain retryable. */
-    public static final class Invalid extends RuntimeException {
+    public static final class Invalid extends com.danven.messaging.InvalidMessageException {
         /**
          * @param reason stable diagnostic stored with the quarantined record
          */
@@ -117,7 +117,4 @@ public final class PaymentMessageContracts {
             super(reason);
         }
     }
-
-    /** A future sequence must wait for its predecessor, without acknowledging its offset. */
-    public static final class Gap extends RuntimeException {}
 }

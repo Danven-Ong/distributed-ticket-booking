@@ -9,8 +9,10 @@
     <description>Build orchestration only; each service retains its own dependencies and executable.</description>
     <!-- Build service artifacts before booking's black-box integration tests launch them. -->
     <modules>
+        <module>libs/kafka-messaging</module>
         <module>services/payment-simulator</module>
         <module>services/payment</module>
+        <module>services/reporting</module>
         <module>services/inventory</module>
         <module>services/booking</module>
     </modules>

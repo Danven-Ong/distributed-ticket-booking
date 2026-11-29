@@ -6,6 +6,7 @@
 | [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Build a reviewable Inventory import plan offline (Node.js 24) |
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
+| [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -64,6 +65,23 @@ An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resu
 by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`
 due. A missing result never authorizes a replacement operation or a refund.
 
+## Reporting rebuild
+
+Reporting is rebuilt from `booking.facts.v1` and `payment.facts.v1`, which keep every
+version. Checkout is unaffected throughout. With `REPORTING_READ_TOKEN` set:
+
+```powershell
+pwsh ./scripts/reporting-rebuild.ps1 -ComposeProject <project> -Confirm
+```
+
+Without `-Confirm` it only verifies and prints the target. It stops Reporting, requires
+its group to have no members, resets `reporting-projections-v1` to the earliest offsets
+and reads every partition's committed offset back (the Kafka tool can report a refused
+reset with exit code 0), runs [`rebuild.sql`](../services/reporting/ops/rebuild.sql) (truncate both projections
+and mark REBUILDING), restarts and waits for FRESH. The reset precedes the truncate, so
+rerunning after any failure is safe; a failed step leaves Reporting stopped. Quarantine
+and its diagnostics are kept. No producer database or other group is touched.
+
 ## Security scans
 
 After starting a disposable stack, run:
@@ -72,7 +90,7 @@ After starting a disposable stack, run:
 pwsh ./scripts/security-scan.ps1 -ComposeProject <project>
 ```
 
-A digest-pinned Trivy scanner checks the four executable JARs and every project image;
+A digest-pinned Trivy scanner checks the five executable JARs and every project image;
 reports go to `.cache/security/`. Any HIGH/CRITICAL finding fails the scan, and no
 exceptions are approved. Runtime patches live in the POMs and Dockerfiles (patched
 Kafka/PostgreSQL images on pinned bases). After changing the PostgreSQL image, verify

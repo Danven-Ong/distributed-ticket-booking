@@ -2,7 +2,9 @@ param(
     [int]$SeatOffset = 0,
     [string]$ApiBase = 'http://localhost:8080/api/v1',
     [guid]$OccurrenceId = '00000000-0000-0000-0000-000000000001',
-    [switch]$CancelAfterPurchase
+    [switch]$CancelAfterPurchase,
+    # Optional JSON summary (checkout, occurrence, seats, amount, cancelled) for Reporting delta checks.
+    [string]$ResultFile
 )
 $ErrorActionPreference = 'Stop'
 $api = $ApiBase.TrimEnd('/')
@@ -57,6 +59,11 @@ if($CancelAfterPurchase) {
  $again=Invoke-RestMethod "$api/bookings/$($status.bookingId)/cancellation" -Method Post -WebSession $browser -Headers $headers
  if($again.id -ne $cancellation.id -or $again.refund.status -ne 'REFUNDED') { throw 'Completed cancellation replay changed its outcome' }
  Write-Output 'Cancellation smoke passed: acknowledged release, stable cancellation identity, preserved membership and completed Kafka refund.'
+}
+if($ResultFile) {
+ New-Item -ItemType Directory -Force -Path (Split-Path -Parent ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ResultFile))) | Out-Null
+ @{ checkoutId = $checkout.id; occurrenceId = $eventId; seats = 2; amountMinor = [long]$status.amountMinor; cancelled = [bool]$CancelAfterPurchase } |
+  ConvertTo-Json | Set-Content -LiteralPath $ResultFile
 }
 Invoke-RestMethod "$api/auth/logout" -Method Post -WebSession $browser -Headers $headers | Out-Null
 Write-Output 'Checkout smoke passed: durable replay, Booking -> Inventory allocation, Booking -> Payment over Kafka with provider recovery, acknowledged finalization and unchanged deadline.'

@@ -12,7 +12,7 @@ $scanArgs = @(
     '--format', 'json', '--list-all-pkgs', '--offline-scan', '--no-progress'
 )
 $cacheMount = 'ticket-booking-trivy-cache:/root/.cache/trivy'
-$modules = @('booking', 'inventory', 'payment', 'payment-simulator')
+$modules = @('booking', 'inventory', 'payment', 'payment-simulator', 'reporting')
 $failed = $false
 
 $dependencies = Join-Path $output 'dependencies'

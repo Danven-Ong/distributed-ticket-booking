@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -131,8 +130,8 @@ class PaymentWorkflowServiceValidationTest {
 
     @Test
     void envelopeRulesRejectWrongProducerTypeAndRoutingBeforeDatabaseWork() {
-        var messages = new MessagingService(mock(com.danven.ticketbooking.messaging.MessagingRepository.class),
-                mock(TransactionTemplate.class), json);
+        var messages = new MessagingService(mock(com.danven.messaging.OutboxService.class),
+                mock(com.danven.messaging.MessageReceiptService.class), json);
         var wrongProducer = new Message(UUID.randomUUID(), UUID.randomUUID(), "PaymentAccepted", 1, "booking",
                 "checkout", CHECKOUT, 1, CHECKOUT, CHECKOUT, NOW, accepted(VALID));
         var unknownType = new Message(UUID.randomUUID(), UUID.randomUUID(), "RequestPayment", 1, "payment",

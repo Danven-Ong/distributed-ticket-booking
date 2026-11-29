@@ -2,6 +2,10 @@ FROM eclipse-temurin:25-jdk-noble AS build
 WORKDIR /workspace
 COPY .mvn/ .mvn/
 COPY mvnw ./
+# Shared messaging library first: installed into the build stage's local repository only.
+COPY libs/kafka-messaging/pom.xml libs/kafka-messaging/pom.xml
+COPY libs/kafka-messaging/src/ libs/kafka-messaging/src/
+RUN chmod +x mvnw && ./mvnw -B -ntp -f libs/kafka-messaging/pom.xml -DskipTests install
 COPY services/booking/pom.xml pom.xml
 RUN chmod +x mvnw
 RUN ./mvnw -B -ntp dependency:go-offline

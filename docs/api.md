@@ -82,7 +82,7 @@ Errors use Problem Details JSON.
 | 400 | Malformed IDs/body/cursor/pagination, invalid seat list or missing/invalid key |
 | 401 | Missing session or invalid login/service credential |
 | 403 | Missing/invalid CSRF, or forbidden authenticated service path |
-| 404 | Missing/foreign-owned resource or occurrence |
+| 404 | Missing/foreign-owned resource or occurrence; for Reporting, not yet projected |
 | 409 | Readiness absent, pending hold, changed key binding or ineligible transition |
 | 503 | Live Inventory read unavailable or transient database contention |
 
@@ -105,6 +105,31 @@ Bearer tokens, not customer sessions, authenticate these endpoints.
 Inventory mutations use [versioned Kafka contracts](../contracts/v1/allocation-message.schema.json).
 Booking drives Payment only through [Kafka financial contracts](../contracts/v1/payment-message.schema.json).
 Payment's HTTP routes are read-only diagnostics; its former command routes return 404.
+
+## Reporting
+
+Base: `http://localhost:8084/api/v1/reports`. Bearer `REPORTING_READ_TOKEN`; responses
+are `no-store`. Reporting reads only its own projections and never authorizes work.
+
+| GET path | Result |
+| --- | --- |
+| `/occurrences` | `{generatedAt, freshness, diagnostics, occurrences, unattributed}` |
+| `/occurrences/{id}` | `{generatedAt, freshness, diagnostics, occurrence}`; 404 problem with `freshness` and `diagnostics` when no projected checkout names it |
+
+Each occurrence has `confirmedBookings`, `confirmedSeats`, `cancelledBookings`,
+`refundRequiredCheckouts`, `openCheckouts`, `expiredCheckouts`, `capturedMinor`,
+`refundedMinor` and `netCashFlowMinor` (captured minus refunded: cash flow, not
+revenue). Booking counts come only from checkout facts; cash sums every payment
+attempt. `unattributed` holds payments whose checkout fact has not arrived yet.
+
+`freshness.status` is the worst of the `booking` and `payment` sources: `REBUILDING`
+(fresh database or rebuild until both catch up), `STALE` (no recent lag sample, or behind
+for over 30 s) or `FRESH`. Each source reports `lastAppliedAt`, `lastProcessedAt`,
+`lagRecords`, `lagSampledAt`, `caughtUpAt` and `lagSeconds`. FRESH means everything
+published to Kafka has been consumed; it does not see facts still in a producer's outbox,
+and `diagnostics.quarantinedCount` records facts left out. FRESH describes the data, not
+the projector: a stopped listener on a quiet system stays FRESH until the next fact
+arrives, then turns STALE.
 
 ## Provider simulator
 

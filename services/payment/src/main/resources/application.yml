@@ -39,12 +39,16 @@ payment:
   provider-token: ${PROVIDER_TOKEN:local-simulator-only}
   recovery-budget: PT2M
   poll-delay-ms: 500
-  messaging:
-    relay-max-records: 16
-    relay-budget: PT0.25S
-    bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
-    username: payment
-    password: ${KAFKA_PAYMENT_PASSWORD:}
-    security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
-    group: payment-workflows-v1
-    input-topic: payment.commands.v1
+# Kafka is Payment's only command driver, so messaging is always on (shared kafka-messaging library keys).
+messaging:
+  enabled: true
+  relay-max-records: 16
+  relay-budget: PT0.25S
+  # Projection facts are claimed after workflow messages, so a fact backlog never delays coordination.
+  deferred-streams: payment-facts
+  bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}
+  username: payment
+  password: ${KAFKA_PAYMENT_PASSWORD:}
+  security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
+  group: payment-workflows-v1
+  input-topic: payment.commands.v1

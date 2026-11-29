@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Booking checkout facts v1",
+  "description": "Booking writes to booking.facts.v1. Every version is retained (no compaction or expiry). Each message is the complete current checkout state; key = checkout ID.",
+  "type": "object",
+  "required": [
+    "messageId",
+    "operationId",
+    "type",
+    "schemaVersion",
+    "producer",
+    "aggregateType",
+    "aggregateId",
+    "sequence",
+    "correlationId",
+    "causationId",
+    "occurredAt",
+    "payload"
+  ],
+  "properties": {
+    "messageId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "operationId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Equals messageId; a fact is not a business operation."
+    },
+    "type": {
+      "const": "CheckoutFact"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "producer": {
+      "const": "booking"
+    },
+    "aggregateType": {
+      "const": "checkout"
+    },
+    "aggregateId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Kafka key."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Fact version per aggregate. Increases by one per staged fact. Relays may duplicate or reorder versions, so consumers keep the highest, ignore duplicates and older versions, and quarantine different content at the same version."
+    },
+    "correlationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "causationId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "Producer database time the fact was staged."
+    },
+    "payload": {
+      "$ref": "#/$defs/checkoutFact"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "checkoutFact": {
+      "type": "object",
+      "required": [
+        "checkoutId",
+        "occurrenceId",
+        "seatCount",
+        "amountMinor",
+        "currency",
+        "resolution",
+        "bookingId",
+        "confirmedAt",
+        "cancelledAt",
+        "createdAt"
+      ],
+      "properties": {
+        "checkoutId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Equals aggregateId."
+        },
+        "occurrenceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seatCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "amountMinor": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "currency": {
+          "const": "SGD"
+        },
+        "resolution": {
+          "enum": [
+            "OPEN",
+            "CONFIRMED",
+            "REFUND_REQUIRED",
+            "EXPIRED",
+            "CANCELLED"
+          ]
+        },
+        "bookingId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid",
+          "description": "Set exactly when resolution is CONFIRMED or CANCELLED."
+        },
+        "confirmedAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "Set exactly when bookingId is set."
+        },
+        "cancelledAt": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time",
+          "description": "Set exactly when resolution is CANCELLED."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

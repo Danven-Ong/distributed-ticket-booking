@@ -4,6 +4,8 @@ import static com.danven.ticketbooking.messaging.MessageContracts.*;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.messaging.MessagingRepository;
+import com.danven.messaging.MessagingStoreAutoConfiguration;
 import com.danven.ticketbooking.messaging.*;
 
 import org.apache.kafka.clients.admin.*;
@@ -118,11 +120,10 @@ class SpringKafkaTransportIT {
                                     message.aggregateId());
                         });
         context.register(
-                KafkaConfiguration.class,
-                MessagingRepository.class,
+                MessagingStoreAutoConfiguration.class,
+                com.danven.messaging.MessagingAutoConfiguration.class,
                 MessagingService.class,
-                KafkaMessageListener.class,
-                OutboxRelayWorker.class);
+                KafkaMessageListener.class);
         context.refresh();
     }
 
@@ -319,7 +320,7 @@ class SpringKafkaTransportIT {
             tx.executeWithoutResult(
                     s ->
                             context.getBean(MessagingRepository.class)
-                                    .enqueue(id, aggregate, 1, "messaging.quarantine.v1", body));
+                                    .enqueue(id, "quarantine", aggregate, 1, "messaging.quarantine.v1", body));
             await(
                     () ->
                             db.queryForObject(

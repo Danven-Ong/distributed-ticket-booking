@@ -123,6 +123,28 @@ class PaymentMessageValidationTest {
         assertThat(json.readTree(json.writeValueAsBytes(message))).isEqualTo(json.readTree(raw));
     }
 
+    @Test
+    void paymentFactFixtureRoundTripsAndMatchesLiveMapping() throws Exception {
+        byte[] raw = fixture("payment-fact");
+        var message = json.readValue(raw, com.danven.payment.messaging.PaymentFactContracts.Message.class);
+        assertThat(json.readTree(json.writeValueAsBytes(message))).isEqualTo(json.readTree(raw));
+        var f = message.payload();
+        var view = new PaymentView(f.checkoutId(), f.paymentId(), f.previousPaymentId(), f.amountMinor(), f.currency(),
+                Instant.parse("2026-11-27T00:05:00Z"), f.status(), f.paymentVersion(), false, f.refundId());
+        assertThat(PaymentFactOutbox.fact(view)).isEqualTo(f);
+    }
+
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "PENDING,0,0", "DECLINED,0,0", "SUCCEEDED,700,0", "REFUND_PENDING,700,0", "REFUNDED,700,700"})
+    void paymentFactCashFlowFollowsStatus(String status, long captured, long refunded) {
+        var view = new PaymentView(UUID.randomUUID(), UUID.randomUUID(), null, 700, "SGD", Instant.EPOCH, status, 1,
+                false, null);
+        var fact = PaymentFactOutbox.fact(view);
+        assertThat(fact.capturedMinor()).isEqualTo(captured);
+        assertThat(fact.refundedMinor()).isEqualTo(refunded);
+    }
+
     private static byte[] fixture(String name) throws Exception {
         return Files.readAllBytes(Path.of("../../contracts/v1", name + ".example.json"));
     }

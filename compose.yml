@@ -173,6 +173,7 @@ services:
       KAFKA_BOOKING_PASSWORD: ${KAFKA_BOOKING_PASSWORD:?Set KAFKA_BOOKING_PASSWORD}
       KAFKA_INVENTORY_PASSWORD: ${KAFKA_INVENTORY_PASSWORD:?Set KAFKA_INVENTORY_PASSWORD}
       KAFKA_PAYMENT_PASSWORD: ${KAFKA_PAYMENT_PASSWORD:?Set KAFKA_PAYMENT_PASSWORD}
+      KAFKA_REPORTING_PASSWORD: ${KAFKA_REPORTING_PASSWORD:?Set KAFKA_REPORTING_PASSWORD}
     volumes:
       - kafka-data:/var/lib/kafka/data
       - ./ops/kafka/start.sh:/opt/bootstrap/start.sh:ro
@@ -239,9 +240,53 @@ services:
       start_period: 40s
       retries: 12
     stop_grace_period: 30s
+  reporting-db:
+    profiles: [app]
+    <<: *postgres-image
+    environment:
+      POSTGRES_DB: reporting
+      POSTGRES_USER: reporting
+      POSTGRES_PASSWORD: ${REPORTING_DB_PASSWORD:?Set REPORTING_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:${REPORTING_DB_PORT:-5435}:5432"
+    volumes:
+      - reporting-data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U reporting -d reporting']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  # Independent projection worker: nothing depends on it, so its downtime or rebuild never blocks checkout.
+  reporting:
+    profiles: [app]
+    build:
+      context: .
+      dockerfile: services/reporting/Dockerfile
+    environment:
+      REPORTING_DB_URL: jdbc:postgresql://reporting-db:5432/reporting
+      REPORTING_DB_USER: reporting
+      REPORTING_DB_PASSWORD: ${REPORTING_DB_PASSWORD:?Set REPORTING_DB_PASSWORD}
+      KAFKA_BOOTSTRAP: kafka:9092
+      KAFKA_REPORTING_PASSWORD: ${KAFKA_REPORTING_PASSWORD:?Set KAFKA_REPORTING_PASSWORD}
+      REPORTING_READ_TOKEN: ${REPORTING_READ_TOKEN:?Set REPORTING_READ_TOKEN}
+    ports:
+      - "127.0.0.1:${REPORTING_PORT:-8084}:8084"
+    depends_on:
+      reporting-db:
+        condition: service_healthy
+      kafka-setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, 'http://localhost:8084/actuator/health/readiness']
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 20
+    stop_grace_period: 30s
 volumes:
   kafka-data:
   inventory-data:
+  reporting-data:
   postgres-data:
   simulator-data:
   payment-data:

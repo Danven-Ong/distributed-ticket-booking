@@ -1,0 +1,206 @@
+package com.danven.messaging;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.util.Collection;
+import java.util.Map;
+import java.util.UUID;
+
+/**
+ * Messaging SQL over the calling service's own {@code messaging} schema: outbox, outgoing sequences, receipts, stream
+ * positions and quarantine. Callers own transactions; this repository never commits or performs network calls.
+ */
+public class MessagingRepository {
+    private final JdbcTemplate db;
+    private final String[] deferredStreams;
+
+    /**
+     * @param db service-owned datasource access; messaging statements keep a five-second timeout
+     * @param deferredStreams stream types claimed only after every other eligible message, such as projection facts
+     */
+    public MessagingRepository(JdbcTemplate db, Collection<String> deferredStreams) {
+        this.db = new JdbcTemplate(db.getDataSource());
+        this.db.setQueryTimeout(5);
+        this.deferredStreams = deferredStreams.toArray(String[]::new);
+    }
+
+    /**
+     * Queues a message in a scoped stream inside the caller's business transaction.
+     *
+     * @param id stable outgoing message identity
+     * @param stream stream type, such as occurrence, checkout or quarantine
+     * @param aggregate routing identity
+     * @param sequence contiguous positive sequence within the stream
+     * @param topic destination topic
+     * @param body serialized immutable message
+     */
+    public void enqueue(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
+        db.update(
+                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES (?,?,?,?,?,?)",
+                id,
+                stream,
+                aggregate,
+                sequence,
+                topic,
+                body);
+    }
+
+    /**
+     * @param stream stream type
+     * @param aggregate stream identity
+     * @return next contiguous sequence, allocated under a row lock held until the caller commits
+     */
+    public long nextSequence(String stream, UUID aggregate) {
+        return db.queryForObject(
+                """
+                INSERT INTO messaging.outgoing_sequence(stream_type,aggregate_id,sequence) VALUES (?,?,1)
+                ON CONFLICT(stream_type,aggregate_id) DO UPDATE SET sequence=messaging.outgoing_sequence.sequence+1
+                RETURNING sequence
+                """,
+                Long.class,
+                stream,
+                aggregate);
+    }
+
+    /**
+     * Deferred streams sort after coordination messages, so a fact backlog (such as a backfill) never delays workflow
+     * commands or results.
+     *
+     * @param lease new fencing identity allocated by the caller
+     * @return earliest eligible stream head with a 30-second lease, or null; caller owns the claim transaction
+     */
+    public OutboxDelivery claim(UUID lease) {
+        var rows =
+                db.query(
+                        """
+                        WITH candidate AS (
+                          SELECT o.id FROM messaging.outbox o
+                          WHERE o.published_at IS NULL AND (o.lease_until IS NULL OR o.lease_until<clock_timestamp())
+                            AND NOT EXISTS(SELECT 1 FROM messaging.outbox p WHERE p.stream_type=o.stream_type AND p.aggregate_id=o.aggregate_id
+                                           AND p.sequence<o.sequence AND p.published_at IS NULL)
+                          ORDER BY o.stream_type=ANY(?),o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+                        ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
+                        FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
+                        """,
+                        (r, n) ->
+                                new OutboxDelivery(
+                                        r.getObject(1, UUID.class),
+                                        r.getObject(2, UUID.class),
+                                        r.getString(3),
+                                        r.getString(4),
+                                        lease),
+                        deferredStreams,
+                        lease);
+        return rows.isEmpty() ? null : rows.getFirst();
+    }
+
+    /**
+     * @param work original claim; a replaced lease cannot acknowledge delivery
+     */
+    public void published(OutboxDelivery work) {
+        db.update(
+                "UPDATE messaging.outbox SET published_at=clock_timestamp(),lease_id=NULL,lease_until=NULL WHERE id=?"
+                        + " AND lease_id=?",
+                work.id(),
+                work.lease());
+    }
+
+    /**
+     * @param work failed claim; preserve its message and defer the same lease for two seconds
+     */
+    public void failed(OutboxDelivery work) {
+        db.update(
+                "UPDATE messaging.outbox SET lease_until=clock_timestamp()+interval '2 seconds' WHERE id=? AND"
+                        + " lease_id=?",
+                work.id(),
+                work.lease());
+    }
+
+    /**
+     * @return pending outbox count, oldest pending age in seconds and retained quarantine count
+     */
+    public Map<String, Object> diagnostics() {
+        return db.queryForMap(
+                """
+                SELECT count(*) FILTER (WHERE published_at IS NULL) AS pending_count,
+                  COALESCE(EXTRACT(EPOCH FROM clock_timestamp()-min(created_at)
+                    FILTER (WHERE published_at IS NULL)),0) AS oldest_age_seconds,
+                  (SELECT count(*) FROM messaging.quarantine) AS quarantine_count
+                FROM messaging.outbox
+                """);
+    }
+
+    /**
+     * @param id message identity
+     * @param hash exact-byte fingerprint
+     * @return one if newly claimed, zero for a duplicate (waits for a concurrent uncommitted claim)
+     */
+    public int insertReceipt(UUID id, String hash) {
+        return db.update(
+                "INSERT INTO messaging.receipt(message_id,body_hash) VALUES (?,?) ON CONFLICT DO NOTHING", id, hash);
+    }
+
+    /**
+     * @param id previously received identity
+     * @return its stored exact-byte fingerprint
+     */
+    public String receiptHash(UUID id) {
+        return db.queryForObject("SELECT body_hash FROM messaging.receipt WHERE message_id=?", String.class, id);
+    }
+
+    /**
+     * @param source scoped source stream
+     * @param aggregate source aggregate; creates its initial position if missing
+     */
+    public void initializeStream(String source, UUID aggregate) {
+        db.update(
+                "INSERT INTO messaging.stream_position(producer,aggregate_id) VALUES (?,?) ON CONFLICT DO NOTHING",
+                source,
+                aggregate);
+    }
+
+    /**
+     * @param source scoped source stream
+     * @param aggregate source aggregate
+     * @return applied sequence, locked until the caller transaction ends
+     */
+    public long lockStream(String source, UUID aggregate) {
+        return db.queryForObject(
+                "SELECT sequence FROM messaging.stream_position WHERE producer=? AND aggregate_id=? FOR UPDATE",
+                Long.class,
+                source,
+                aggregate);
+    }
+
+    /**
+     * @param source scoped source stream
+     * @param aggregate locked source aggregate
+     * @param sequence successfully applied sequence
+     */
+    public void advanceStream(String source, UUID aggregate, long sequence) {
+        db.update(
+                "UPDATE messaging.stream_position SET sequence=? WHERE producer=? AND aggregate_id=?",
+                sequence,
+                source,
+                aggregate);
+    }
+
+    /**
+     * @param topic source topic
+     * @param partition source partition
+     * @param offset source offset
+     * @param raw original bytes, normalized by the caller if absent
+     * @param reason diagnostic limited to the column length
+     * @return one for a new quarantine record, zero if these source coordinates were already retained
+     */
+    public int insertQuarantine(String topic, int partition, long offset, byte[] raw, String reason) {
+        return db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,raw_body,reason) VALUES (?,?,?,?,?) ON"
+                        + " CONFLICT DO NOTHING",
+                topic,
+                partition,
+                offset,
+                raw,
+                reason);
+    }
+}

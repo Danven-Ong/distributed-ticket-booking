@@ -5,10 +5,12 @@ import static com.danven.payment.messaging.PaymentMessageContracts.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.OutboxService;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,9 +22,10 @@ import java.util.stream.Stream;
 /** Every consumed envelope field is required; failures are Invalid (quarantine) before any database work. */
 class MessagingServiceValidationTest {
     static final UUID CHECKOUT = UUID.randomUUID();
-    final MessagingRepository repository = mock(MessagingRepository.class);
+    final OutboxService outbox = mock(OutboxService.class);
+    final MessageReceiptService receipts = mock(MessageReceiptService.class);
     final ObjectMapper json = new ObjectMapper();
-    final MessagingService messages = new MessagingService(repository, mock(TransactionTemplate.class), json);
+    final MessagingService messages = new MessagingService(outbox, receipts, json);
 
     static Message valid() {
         UUID id = UUID.randomUUID();
@@ -85,7 +88,7 @@ class MessagingServiceValidationTest {
         assertThatThrownBy(() -> receive(json.writeValueAsBytes(message), COMMAND_TOPIC))
                 .isInstanceOf(Invalid.class)
                 .hasMessageContaining("envelope");
-        verifyNoInteractions(repository);
+        verifyNoInteractions(outbox, receipts);
     }
 
     @Test
@@ -94,7 +97,7 @@ class MessagingServiceValidationTest {
                 .isInstanceOf(Invalid.class)
                 .hasMessage("Invalid message JSON");
         assertThatThrownBy(() -> receive(null, COMMAND_TOPIC)).isInstanceOf(Invalid.class);
-        verifyNoInteractions(repository);
+        verifyNoInteractions(outbox, receipts);
     }
 
     @Test
@@ -107,7 +110,7 @@ class MessagingServiceValidationTest {
         assertThatThrownBy(() -> receive(json.writeValueAsBytes(valid()), RESULT_TOPIC))
                 .isInstanceOf(Invalid.class)
                 .hasMessage("Unsupported topic");
-        verifyNoInteractions(repository);
+        verifyNoInteractions(outbox, receipts);
     }
 
     @Test

@@ -1,0 +1,25 @@
+{
+  "messageId": "00000000-0000-0000-0000-000000000901",
+  "operationId": "00000000-0000-0000-0000-000000000901",
+  "type": "CheckoutFact",
+  "schemaVersion": 1,
+  "producer": "booking",
+  "aggregateType": "checkout",
+  "aggregateId": "00000000-0000-0000-0000-000000000401",
+  "sequence": 2,
+  "correlationId": "00000000-0000-0000-0000-000000000401",
+  "causationId": "00000000-0000-0000-0000-000000000901",
+  "occurredAt": "2026-11-27T00:00:05Z",
+  "payload": {
+    "checkoutId": "00000000-0000-0000-0000-000000000401",
+    "occurrenceId": "00000000-0000-0000-0000-000000000001",
+    "seatCount": 2,
+    "amountMinor": 12000,
+    "currency": "SGD",
+    "resolution": "CONFIRMED",
+    "bookingId": "00000000-0000-0000-0000-000000000801",
+    "confirmedAt": "2026-11-27T00:00:05Z",
+    "cancelledAt": null,
+    "createdAt": "2026-11-27T00:00:00Z"
+  }
+}

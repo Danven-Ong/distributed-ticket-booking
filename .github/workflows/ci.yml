@@ -22,6 +22,9 @@ jobs:
       KAFKA_BOOKING_PASSWORD: ci-kafka-booking-password
       KAFKA_INVENTORY_PASSWORD: ci-kafka-inventory-password
       KAFKA_PAYMENT_PASSWORD: ci-kafka-payment-password
+      KAFKA_REPORTING_PASSWORD: ci-kafka-reporting-password
+      REPORTING_DB_PASSWORD: ci-reporting-database-only
+      REPORTING_READ_TOKEN: ci-reporting-read-only
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +63,7 @@ jobs:
           curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
           curl --fail http://localhost:8081/health
           curl --fail http://localhost:8082/actuator/health/readiness
+          curl --fail http://localhost:8084/actuator/health/readiness
       - name: Activate fresh Inventory allocator
         shell: pwsh
         run: |
@@ -67,9 +71,28 @@ jobs:
       - name: Catalog publication container smoke
         shell: pwsh
         run: ./.github/scripts/catalog-smoke.ps1
+      - name: Reporting baseline
+        shell: pwsh
+        run: ./.github/scripts/reporting-smoke.ps1 -Mode Snapshot -Path .cache/reporting/baseline.json
       - name: Checkout container smoke
         shell: pwsh
-        run: ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
+        run: ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase -ResultFile .cache/reporting/checkout.json
+      - name: Reporting projection smoke
+        shell: pwsh
+        run: ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline.json -CheckoutResult .cache/reporting/checkout.json
+      - name: Reporting offline rebuild
+        shell: pwsh
+        run: |
+          ./.github/scripts/reporting-smoke.ps1 -Mode Snapshot -Path .cache/reporting/before-rebuild.json
+          ./scripts/reporting-rebuild.ps1 -ComposeProject distributed-ticket-booking -Confirm
+          ./.github/scripts/reporting-smoke.ps1 -Mode Same -Path .cache/reporting/before-rebuild.json
+      - name: Reporting repeat smoke and quarantine
+        shell: pwsh
+        run: |
+          ./.github/scripts/reporting-smoke.ps1 -Mode Snapshot -Path .cache/reporting/baseline-2.json
+          ./.github/scripts/checkout-smoke.ps1 -SeatOffset 2 -ResultFile .cache/reporting/checkout-2.json
+          ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline-2.json -CheckoutResult .cache/reporting/checkout-2.json
+          ./.github/scripts/reporting-smoke.ps1 -Mode Quarantine -ComposeProject distributed-ticket-booking
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking

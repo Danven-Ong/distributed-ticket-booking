@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.*;
 
 import com.danven.payment.messaging.MessageHandler;
 import com.danven.payment.messaging.MessagingService;
+import com.danven.payment.messaging.PaymentFactContracts;
 
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -45,10 +46,10 @@ import java.util.concurrent.*;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
-            "payment.messaging.security-protocol=PLAINTEXT",
-            "payment.messaging.session-timeout-ms=6000",
-            "payment.messaging.heartbeat-interval-ms=1000",
-            "payment.messaging.relay-delay-ms=50",
+            "messaging.security-protocol=PLAINTEXT",
+            "messaging.session-timeout-ms=6000",
+            "messaging.heartbeat-interval-ms=1000",
+            "messaging.relay-delay-ms=50",
             "payment.worker.enabled=false",
             // Fixed so the test does not depend on a BOOKING_PAYMENT_TOKEN set in the environment (CI sets one).
             "payment.booking-token=booking-payment-local"
@@ -66,7 +67,9 @@ class PaymentMessagingIT {
             admin.createTopics(List.of(
                             new NewTopic(COMMAND_TOPIC, 3, (short) 1),
                             new NewTopic(RESULT_TOPIC, 3, (short) 1),
-                            new NewTopic("messaging.quarantine.v1", 3, (short) 1)))
+                            new NewTopic("messaging.quarantine.v1", 3, (short) 1),
+                            new NewTopic(PaymentFactContracts.TOPIC, 3, (short) 1)
+                                    .configs(Map.of("cleanup.policy", "delete", "retention.ms", "-1", "retention.bytes", "-1"))))
                     .all()
                     .get(30, TimeUnit.SECONDS);
         } catch (Exception failure) {
@@ -79,7 +82,7 @@ class PaymentMessagingIT {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);
         registry.add("spring.datasource.username", postgres::getUsername);
         registry.add("spring.datasource.password", postgres::getPassword);
-        registry.add("payment.messaging.bootstrap", kafka::getBootstrapServers);
+        registry.add("messaging.bootstrap", kafka::getBootstrapServers);
     }
 
     @Autowired JdbcTemplate db;
@@ -210,6 +213,44 @@ class PaymentMessagingIT {
         var all = results(checkout, null);
         assertThat(all.stream().map(Message::sequence))
                 .containsExactlyElementsOf(java.util.stream.LongStream.rangeClosed(1, all.size()).boxed().toList());
+
+        // Creation and each stored version advance published one complete PaymentFact, keyed by payment, in order.
+        var facts = facts(payment, 4);
+        assertThat(facts.stream().map(PaymentFactContracts.Message::sequence)).containsExactly(1L, 2L, 3L, 4L);
+        assertThat(facts.stream().map(f -> f.payload().status()))
+                .containsExactly("PENDING", "SUCCEEDED", "REFUND_PENDING", "REFUNDED");
+        assertThat(facts.stream().map(f -> f.payload().paymentVersion())).containsExactly(0L, 1L, 2L, 3L);
+        assertThat(facts.stream().map(f -> f.payload().capturedMinor())).containsExactly(0L, 900L, 900L, 900L);
+        assertThat(facts.stream().map(f -> f.payload().refundedMinor())).containsExactly(0L, 0L, 0L, 900L);
+        assertThat(facts.getFirst().payload().refundId()).isNull();
+        assertThat(facts.getLast().payload().refundId()).isEqualTo(accepted.payload().payment().refundId());
+        assertThat(facts).allSatisfy(f -> {
+            assertThat(f.payload().checkoutId()).isEqualTo(checkout).isEqualTo(f.correlationId());
+            assertThat(f.aggregateId()).isEqualTo(payment);
+        });
+    }
+
+    /** Reads the payment's facts from Kafka, checking the record key is the payment ID. */
+    List<PaymentFactContracts.Message> facts(UUID payment, int expected) throws Exception {
+        try (var consumer = new KafkaConsumer<>(
+                Map.<String, Object>of("bootstrap.servers", kafka.getBootstrapServers(), "enable.auto.commit", false),
+                new StringDeserializer(),
+                new ByteArrayDeserializer())) {
+            var partitions = java.util.stream.IntStream.range(0, 3)
+                    .mapToObj(i -> new TopicPartition(PaymentFactContracts.TOPIC, i)).toList();
+            consumer.assign(partitions);
+            consumer.seekToBeginning(partitions);
+            var found = new ArrayList<PaymentFactContracts.Message>();
+            long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (found.size() < expected && System.nanoTime() < limit) {
+                for (var r : consumer.poll(Duration.ofMillis(200))) {
+                    if (r.key().equals(payment.toString())) {
+                        found.add(json.readValue(r.value(), PaymentFactContracts.Message.class));
+                    }
+                }
+            }
+            return found;
+        }
     }
 
     @Test
@@ -443,6 +484,8 @@ class PaymentMessagingIT {
         assertThat(payments.view("booking", payment).version()).isEqualTo(1);
         assertThat(count("messaging.outbox WHERE aggregate_id=? AND body LIKE '%PaymentStateChanged%'", checkout))
                 .isEqualTo(1);
+        // The rolled-back version change staged no fact: only the creation and the committed version have one.
+        assertThat(count("messaging.outbox WHERE aggregate_id=? AND stream_type='payment-facts'", payment)).isEqualTo(2);
         assertThat(awaitResult(checkout, "PaymentStateChanged").payload().payment().status()).isEqualTo("SUCCEEDED");
     }
 

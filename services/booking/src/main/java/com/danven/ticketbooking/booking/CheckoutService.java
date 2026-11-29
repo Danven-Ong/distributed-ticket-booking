@@ -25,6 +25,7 @@ public class CheckoutService {
     private final InventoryServiceClient inventory;
     private final InventoryWorkflowService workflows;
     private final PaymentCommandOutbox payments;
+    private final CheckoutFactOutbox facts;
     private final TransactionTemplate tx;
 
     CheckoutService(
@@ -33,6 +34,7 @@ public class CheckoutService {
             InventoryServiceClient inventory,
             InventoryWorkflowService workflows,
             PaymentCommandOutbox payments,
+            CheckoutFactOutbox facts,
             TransactionTemplate tx,
             @Value("${payment.recovery-budget:PT2M}") Duration budget) {
         if (budget.isNegative() || budget.isZero()) {
@@ -41,6 +43,7 @@ public class CheckoutService {
         this.inventory = inventory;
         this.workflows = workflows;
         this.payments = payments;
+        this.facts = facts;
         this.tx = new TransactionTemplate(tx.getTransactionManager());
         this.tx.setTimeout(10);
         this.repository = repository;
@@ -98,6 +101,7 @@ public class CheckoutService {
             }
             id = UUID.randomUUID();
             repository.create(id, owner, hold, amount, prices);
+            facts.changed(id);
             payments.requestPayment(repository.newRequest(id, null));
         } else {
             id = existing.orElseThrow();
@@ -232,6 +236,7 @@ public class CheckoutService {
 
         if (deadlineRejected && request.phase().equals("HANDOFF") && request.payment() == null) {
             repository.resolution(row.id(), "EXPIRED");
+            facts.changed(row.id());
             repository.phase(id, "DONE", false);
             return;
         }

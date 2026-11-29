@@ -45,6 +45,7 @@ class InventoryWorkflowServiceValidationTest {
                     checkouts,
                     cancellations,
                     mock(PaymentCommandOutbox.class),
+                    mock(CheckoutFactOutbox.class),
                     new ObjectMapper());
 
     /** Stored CreateHold intent; the result below matches its routing, Catalog binding and command exactly. */

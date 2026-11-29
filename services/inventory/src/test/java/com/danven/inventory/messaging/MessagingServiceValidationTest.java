@@ -5,8 +5,10 @@ import static com.danven.inventory.messaging.MessageContracts.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.OutboxService;
+
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -15,9 +17,10 @@ import java.util.UUID;
 
 /** Envelope validation rejects malformed input as Invalid (quarantine), never as an unexpected runtime failure (retry). */
 class MessagingServiceValidationTest {
-    final MessagingRepository repository = mock(MessagingRepository.class);
+    final OutboxService outbox = mock(OutboxService.class);
+    final MessageReceiptService receipts = mock(MessageReceiptService.class);
     final ObjectMapper json = new ObjectMapper();
-    final MessagingService messages = new MessagingService(repository, mock(TransactionTemplate.class), json);
+    final MessagingService messages = new MessagingService(outbox, receipts, json);
 
     @Test
     void missingAggregateTypeIsInvalidBeforeAnyDatabaseWork() {
@@ -47,6 +50,6 @@ class MessagingServiceValidationTest {
                                         }))
                 .isInstanceOf(Invalid.class)
                 .hasMessageContaining("envelope");
-        verifyNoInteractions(repository);
+        verifyNoInteractions(outbox, receipts);
     }
 }
