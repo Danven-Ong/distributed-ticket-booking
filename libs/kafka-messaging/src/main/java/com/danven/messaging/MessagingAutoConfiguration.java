@@ -12,6 +12,7 @@ import org.springframework.kafka.core.*;
 import org.springframework.kafka.listener.*;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.*;
@@ -197,6 +198,49 @@ public class MessagingAutoConfiguration {
                 publisher,
                 env.getProperty("messaging.relay-max-records", Integer.class, 16),
                 Duration.parse(env.getProperty("messaging.relay-budget", "PT0.25S")));
+    }
+
+    /**
+     * @return isolated timer for retention and repair work, so slow cleanup never delays business work or relay sends
+     */
+    @Bean
+    public ThreadPoolTaskScheduler messagingMaintenanceScheduler() {
+        var timer = new ThreadPoolTaskScheduler();
+        timer.setPoolSize(1);
+        timer.setThreadNamePrefix("messaging-maintenance-");
+        timer.setWaitForTasksToCompleteOnShutdown(true);
+        timer.setAwaitTerminationSeconds(15);
+        return timer;
+    }
+
+    /**
+     * @param repository retention SQL over the service's own schema
+     * @param tx service transaction template
+     * @return validated cleanup; receipts are pruned unless {@code messaging.cleanup.receipts=false}
+     */
+    @Bean
+    @ConditionalOnProperty(name = "messaging.cleanup.enabled", havingValue = "true", matchIfMissing = true)
+    public MessagingCleanupService messagingCleanupService(
+            MessagingMaintenanceRepository repository, TransactionTemplate tx) {
+        return new MessagingCleanupService(
+                repository,
+                tx,
+                new MessagingCleanupService.Settings(
+                        Duration.parse(env.getProperty("messaging.cleanup.outbox-retention", "P8D")),
+                        Duration.parse(env.getProperty("messaging.cleanup.receipt-retention", "P15D")),
+                        env.getProperty("messaging.cleanup.receipts", Boolean.class, true),
+                        env.getProperty("messaging.cleanup.batch-size", Integer.class, 500),
+                        Duration.parse(env.getProperty("messaging.cleanup.budget", "PT2S"))));
+    }
+
+    /**
+     * @param cleanup validated retention batches
+     * @return scheduled cleanup on the maintenance scheduler
+     */
+    @Bean
+    @ConditionalOnProperty(name = "messaging.cleanup.enabled", havingValue = "true", matchIfMissing = true)
+    public MessagingCleanupWorker messagingCleanupWorker(MessagingCleanupService cleanup) {
+        return new MessagingCleanupWorker(cleanup);
     }
 
     /**

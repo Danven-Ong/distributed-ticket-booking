@@ -7,8 +7,9 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Messaging SQL over the calling service's own {@code messaging} schema: outbox, outgoing sequences, receipts, stream
- * positions and quarantine. Callers own transactions; this repository never commits or performs network calls.
+ * Hot-path messaging SQL over the calling service's own {@code messaging} schema: outbox, outgoing sequences, receipts,
+ * stream positions and quarantine. Retention and repair SQL is in {@link MessagingMaintenanceRepository}. Callers own
+ * transactions; this repository never commits or performs network calls.
  */
 public class MessagingRepository {
     private final JdbcTemplate db;
@@ -133,11 +134,51 @@ public class MessagingRepository {
     /**
      * @param id message identity
      * @param hash exact-byte fingerprint
+     * @param source scoped source stream, recorded so cleanup can advance the stream's pruned-through watermark
+     * @param aggregate source aggregate
+     * @param sequence source sequence
      * @return one if newly claimed, zero for a duplicate (waits for a concurrent uncommitted claim)
      */
-    public int insertReceipt(UUID id, String hash) {
+    public int insertReceipt(UUID id, String hash, String source, UUID aggregate, long sequence) {
         return db.update(
-                "INSERT INTO messaging.receipt(message_id,body_hash) VALUES (?,?) ON CONFLICT DO NOTHING", id, hash);
+                "INSERT INTO messaging.receipt(message_id,body_hash,producer,aggregate_id,sequence) VALUES (?,?,?,?,?)"
+                        + " ON CONFLICT DO NOTHING",
+                id,
+                hash,
+                source,
+                aggregate,
+                sequence);
+    }
+
+    /**
+     * @param source scoped source stream
+     * @param aggregate source aggregate
+     * @param sequence applied sequence
+     * @param excluding the message being received, whose own receipt is already inserted
+     * @return whether another message's receipt for this stream sequence is still retained
+     */
+    public boolean receiptExistsAt(String source, UUID aggregate, long sequence, UUID excluding) {
+        return Boolean.TRUE.equals(
+                db.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM messaging.receipt WHERE producer=? AND aggregate_id=? AND sequence=?"
+                                + " AND message_id<>?)",
+                        Boolean.class,
+                        source,
+                        aggregate,
+                        sequence,
+                        excluding));
+    }
+
+    /**
+     * @param source scoped source stream, locked by the caller
+     * @param aggregate source aggregate
+     */
+    public void recordExpiredDuplicate(String source, UUID aggregate) {
+        db.update(
+                "UPDATE messaging.stream_position SET expired_duplicate_count=expired_duplicate_count+1,"
+                        + "last_expired_duplicate_at=clock_timestamp() WHERE producer=? AND aggregate_id=?",
+                source,
+                aggregate);
     }
 
     /**
@@ -162,12 +203,13 @@ public class MessagingRepository {
     /**
      * @param source scoped source stream
      * @param aggregate source aggregate
-     * @return applied sequence, locked until the caller transaction ends
+     * @return applied sequence, receipt watermark and legacy boundary, locked until the caller transaction ends
      */
-    public long lockStream(String source, UUID aggregate) {
+    public StreamPosition lockStream(String source, UUID aggregate) {
         return db.queryForObject(
-                "SELECT sequence FROM messaging.stream_position WHERE producer=? AND aggregate_id=? FOR UPDATE",
-                Long.class,
+                "SELECT sequence,receipts_pruned_through,legacy_through FROM messaging.stream_position WHERE"
+                        + " producer=? AND aggregate_id=? FOR UPDATE",
+                (r, n) -> new StreamPosition(r.getLong(1), r.getLong(2), r.getLong(3)),
                 source,
                 aggregate);
     }

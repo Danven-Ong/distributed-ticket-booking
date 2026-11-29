@@ -43,6 +43,9 @@ messaging:
   password: ${KAFKA_REPORTING_PASSWORD:}
   security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
   group: reporting-projections-v1
+  cleanup:
+    # No receipt table: facts are deduplicated by projection version, so only published diagnostics are pruned.
+    receipts: false
 reporting:
   read-token: ${REPORTING_READ_TOKEN}
   projector:

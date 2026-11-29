@@ -53,6 +53,29 @@ a quiesced, one-way switch:
 Before step 3, roll back by restarting the old images. After Kafka work exists,
 roll forward only: restoring old snapshots cannot undo provider effects.
 
+## Messaging retention upgrade
+
+Booking V13, Inventory V3 and Payment V4 require every new receipt to carry its stream.
+This is a deliberate fence: a previous version of these services cannot record a
+receipt, so each message it reads rolls back and its partition retries without
+committing the offset. Nothing is lost or quarantined, but that consumer makes no
+progress until it runs the new version.
+
+1. Take database backups. Stop every Booking, Inventory and Payment instance of the
+   previous version; Kafka, the databases and Reporting can keep running.
+2. Start the new release. Flyway applies the migration at startup and records each
+   stream's applied sequence as its `legacy_through` boundary.
+3. Verify that consumer lag drains and a purchase and cancellation succeed.
+
+An instance of the previous version left running stalls safely until it is replaced.
+Application-only rollback to a pre-retention version is unsupported after step 2: it
+cannot consume, so recover by fixing forward on the new version. This is a one-time
+exception; the retention release is the compatibility baseline, and later releases
+keep the previous version working against their migrations. Restoring the pre-upgrade backups with the old
+images is safe only before the new release has processed any message, because it
+discards later receipts and state; after Payment has made provider calls it cannot
+undo them.
+
 ## Message repair
 
 1. Stop the affected consumer, inspect the quarantined message and the owner's state,

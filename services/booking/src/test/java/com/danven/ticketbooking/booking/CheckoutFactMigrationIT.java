@@ -48,7 +48,8 @@ class CheckoutFactMigrationIT {
                     "INSERT INTO booking.cancellation VALUES (?,?,clock_timestamp())", UUID.randomUUID(), cancelledBooking);
             var before = snapshot(db);
 
-            assertThat(Flyway.configure().dataSource(source).load().migrate().targetSchemaVersion).isEqualTo("12");
+            assertThat(Flyway.configure().dataSource(source).target("12").load().migrate().targetSchemaVersion)
+                    .isEqualTo("12");
             assertThat(snapshot(db)).as("existing rows and other streams unchanged").isEqualTo(before);
 
             var json = new ObjectMapper();

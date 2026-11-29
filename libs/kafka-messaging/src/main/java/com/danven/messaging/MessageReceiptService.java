@@ -1,5 +1,7 @@
 package com.danven.messaging;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import tools.jackson.databind.ObjectMapper;
@@ -16,6 +18,7 @@ import java.util.UUID;
  * effect commit in one transaction. Contract validation stays with the service, which runs it before calling here.
  */
 public class MessageReceiptService {
+    private static final Logger log = LoggerFactory.getLogger(MessageReceiptService.class);
     private final MessagingRepository repository;
     private final TransactionTemplate tx;
     private final ObjectMapper json;
@@ -34,7 +37,12 @@ public class MessageReceiptService {
 
     /**
      * Commits receipt, stream position and the effect atomically. An exact duplicate commits nothing and skips the
-     * effect.
+     * effect. An old sequence whose receipt cleanup has already pruned (at or below the stream's pruned-through
+     * watermark, with no other retained receipt at that sequence) cannot be compared any more: it is skipped and
+     * counted on the stream as an expired duplicate, so a late re-send from a relay paused past its lease never
+     * reapplies and is not mistaken for poison. A conflicting message at such a sequence is skipped the same way.
+     * Sequences at or below the stream's legacy boundary keep receipts without a stream identity, which are never
+     * pruned, so an unknown message there is always a conflict.
      *
      * @param raw original bytes, fingerprinted to detect identity reuse
      * @param messageId validated message identity
@@ -43,25 +51,36 @@ public class MessageReceiptService {
      * @param sequence validated positive source sequence
      * @param effect domain work in the same transaction; its exceptions roll everything back
      * @throws InvalidMessageException identity reused with different bytes, or a different message at an applied
-     *     sequence
+     *     sequence whose original receipt is still retained or predates stream identities
      * @throws SequenceGapException missing predecessor; retry without advancing the source offset
      */
     public void receive(byte[] raw, UUID messageId, String source, UUID aggregate, long sequence, Runnable effect) {
         tx.executeWithoutResult(
                 s -> {
                     String hash = HexFormat.of().formatHex(digest(raw));
-                    if (repository.insertReceipt(messageId, hash) == 0) {
+                    if (repository.insertReceipt(messageId, hash, source, aggregate, sequence) == 0) {
                         if (!hash.equals(repository.receiptHash(messageId))) {
                             throw new InvalidMessageException("Message identity reused with different bytes");
                         }
                         return;
                     }
                     repository.initializeStream(source, aggregate);
-                    long prior = repository.lockStream(source, aggregate);
-                    if (sequence > prior + 1) {
+                    StreamPosition position = repository.lockStream(source, aggregate);
+                    if (sequence > position.sequence() + 1) {
                         throw new SequenceGapException();
                     }
-                    if (sequence <= prior) {
+                    if (sequence <= position.sequence()) {
+                        if (position.mayHavePrunedReceipt(sequence)
+                                && !repository.receiptExistsAt(source, aggregate, sequence, messageId)) {
+                            repository.recordExpiredDuplicate(source, aggregate);
+                            log.warn(
+                                    "Expired-receipt duplicate skipped messageId={} source={} aggregate={} sequence={}",
+                                    messageId,
+                                    source,
+                                    aggregate,
+                                    sequence);
+                            return;
+                        }
                         throw new InvalidMessageException("Different message reuses an old stream sequence");
                     }
                     effect.run();

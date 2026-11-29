@@ -26,6 +26,9 @@ jobs:
       REPORTING_DB_PASSWORD: ci-reporting-database-only
       REPORTING_READ_TOKEN: ci-reporting-read-only
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
+      # Cleanup runs every few seconds in CI so the retention smoke observes it.
+      MESSAGING_CLEANUP_INTERVAL: PT5S
+      MESSAGING_CLEANUP_INITIAL_DELAY: PT5S
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -93,6 +96,13 @@ jobs:
           ./.github/scripts/checkout-smoke.ps1 -SeatOffset 2 -ResultFile .cache/reporting/checkout-2.json
           ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline-2.json -CheckoutResult .cache/reporting/checkout-2.json
           ./.github/scripts/reporting-smoke.ps1 -Mode Quarantine -ComposeProject distributed-ticket-booking
+      - name: Messaging retention
+        shell: pwsh
+        run: |
+          ./.github/scripts/messaging-retention-smoke.ps1 -ComposeProject distributed-ticket-booking
+          ./.github/scripts/reporting-smoke.ps1 -Mode Snapshot -Path .cache/reporting/baseline-3.json
+          ./.github/scripts/checkout-smoke.ps1 -SeatOffset 4 -ResultFile .cache/reporting/checkout-3.json
+          ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline-3.json -CheckoutResult .cache/reporting/checkout-3.json
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
