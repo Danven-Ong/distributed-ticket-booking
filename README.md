@@ -15,11 +15,11 @@ and a provider simulator run independently with their own databases.
 - Kafka Catalog publication, asynchronous holds and allocation decisions, with
   frozen snapshots, readiness, durable outboxes, deduplication and quarantine.
 - Independent Reporting projections: Booking and Payment facts applied by version,
-  so duplicates and late older versions never overwrite newer state.
+  so duplicates and late older versions never overwrite newer state; a token-protected
+  occurrence report with per-source freshness and an offline rebuild from Kafka.
 
 Payments are simulated. Booking coordinates Inventory and Payment over Kafka;
-Payment reconciles with the provider over HTTP. The Reporting read API and rebuild
-are in progress; cloud deployment is planned.
+Payment reconciles with the provider over HTTP. Cloud deployment is planned.
 
 ## Architecture
 
@@ -59,8 +59,11 @@ docker compose --profile app up --build --detach --wait
 # Set these environment variables to the matching values chosen in .env.
 $env:CATALOG_OPERATOR_TOKEN = 'replace-catalog-operator-token'
 $env:INVENTORY_READ_TOKEN = 'replace-inventory-read-token'
+$env:REPORTING_READ_TOKEN = 'replace-reporting-read-token'
 ./.github/scripts/catalog-smoke.ps1
 ./.github/scripts/checkout-smoke.ps1
+Invoke-RestMethod http://localhost:8084/api/v1/reports/occurrences `
+  -Headers @{ Authorization = "Bearer $env:REPORTING_READ_TOKEN" }
 ```
 
 For an existing `.env`, add missing settings from `.env.example` first. Data created

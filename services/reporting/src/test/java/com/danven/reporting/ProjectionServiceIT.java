@@ -24,7 +24,8 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 /** Version-fenced apply on a real database, without Kafka: highest version wins, conflicts commit nothing. */
-@SpringBootTest(properties = {"messaging.enabled=false", "reporting.projector.enabled=false"})
+@SpringBootTest(
+        properties = {"messaging.enabled=false", "reporting.projector.enabled=false", "reporting.read-token=test-read-token"})
 class ProjectionServiceIT {
     static final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.6-alpine");
 

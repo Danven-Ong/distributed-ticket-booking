@@ -44,5 +44,9 @@ messaging:
   security-protocol: ${KAFKA_SECURITY_PROTOCOL:SASL_PLAINTEXT}
   group: reporting-projections-v1
 reporting:
+  read-token: ${REPORTING_READ_TOKEN}
   projector:
     enabled: true
+  # Behind (or unsampled) for longer than this means STALE; lag is sampled every lag-interval-ms.
+  stale-after: PT30S
+  lag-interval-ms: 5000

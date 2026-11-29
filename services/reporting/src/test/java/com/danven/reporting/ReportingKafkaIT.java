@@ -19,6 +19,7 @@ import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -27,6 +28,8 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
@@ -43,7 +46,10 @@ import java.util.function.BooleanSupplier;
             "messaging.security-protocol=PLAINTEXT",
             "messaging.session-timeout-ms=6000",
             "messaging.heartbeat-interval-ms=1000",
-            "messaging.relay-delay-ms=50"
+            "messaging.relay-delay-ms=50",
+            "reporting.read-token=test-read-token",
+            "reporting.lag-interval-ms=300",
+            "reporting.stale-after=PT3S"
         })
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class ReportingKafkaIT {
@@ -78,6 +84,8 @@ class ReportingKafkaIT {
     }
 
     @Autowired JdbcTemplate db;
+    @Autowired OccurrenceReportService reports;
+    @Autowired KafkaListenerEndpointRegistry listeners;
 
     @MockitoSpyBean(name = "workflowKafkaTemplate")
     KafkaTemplate<String, byte[]> publisher;
@@ -250,6 +258,77 @@ class ReportingKafkaIT {
         } finally {
             db.execute("ALTER TABLE reporting.checkout_projection DROP CONSTRAINT IF EXISTS injected_outage");
         }
+    }
+
+    @Test
+    void h_offlineRebuildReplaysEverythingAndStillEndsAtTheNewerVersion() throws Exception {
+        UUID checkout = UUID.randomUUID(), occurrence = UUID.randomUUID();
+        send(CHECKOUT_TOPIC, checkout, TestFacts.checkout(checkout, occurrence, 1, "OPEN"));
+        send(CHECKOUT_TOPIC, checkout, TestFacts.checkout(checkout, occurrence, 2, "CONFIRMED"));
+        var last = send(CHECKOUT_TOPIC, checkout, TestFacts.checkout(checkout, occurrence, 1, "OPEN"));
+        await(() -> committed(last) > last.offset());
+        await(() -> reports.list().freshness().status().equals("FRESH"));
+        var before = reports.list();
+        long quarantined = before.diagnostics().quarantinedCount();
+        long diagnostics = db.queryForObject("SELECT count(*) FROM messaging.outbox", Long.class);
+
+        // Offline rebuild, as scripts/reporting-rebuild.ps1 does it: stop, reset the group to earliest, truncate, start.
+        var container = listeners.getListenerContainer("reporting-fact-listener");
+        container.stop();
+        try (var admin = Admin.create(Map.of("bootstrap.servers", kafka.getBootstrapServers()))) {
+            await(() -> admin.describeConsumerGroups(List.of(GROUP))
+                    .all()
+                    .get(10, TimeUnit.SECONDS)
+                    .get(GROUP)
+                    .members()
+                    .isEmpty());
+            var earliest = new HashMap<TopicPartition, org.apache.kafka.clients.admin.OffsetSpec>();
+            for (String topic : List.of(CHECKOUT_TOPIC, PAYMENT_TOPIC)) {
+                for (int p = 0; p < 3; p++) {
+                    earliest.put(new TopicPartition(topic, p), org.apache.kafka.clients.admin.OffsetSpec.earliest());
+                }
+            }
+            var reset = new HashMap<TopicPartition, org.apache.kafka.clients.consumer.OffsetAndMetadata>();
+            admin.listOffsets(earliest).all().get(10, TimeUnit.SECONDS).forEach((tp, info) ->
+                    reset.put(tp, new org.apache.kafka.clients.consumer.OffsetAndMetadata(info.offset())));
+            admin.alterConsumerGroupOffsets(GROUP, reset).all().get(10, TimeUnit.SECONDS);
+        }
+        db.execute(Files.readString(Path.of("ops/rebuild.sql")));
+        assertThat(reports.list().freshness().status()).isEqualTo("REBUILDING");
+        assertThat(db.queryForObject("SELECT count(*) FROM reporting.checkout_projection", Long.class)).isZero();
+
+        container.start();
+        await(() -> reports.list().freshness().status().equals("FRESH"));
+        assertThat(version("checkout_projection", "checkout_id", checkout)).isEqualTo(2);
+        assertThat(db.queryForObject(
+                        "SELECT resolution FROM reporting.checkout_projection WHERE checkout_id=?", String.class, checkout))
+                .isEqualTo("CONFIRMED");
+        assertThat(counter("booking", "stale_count")).isPositive();
+        var after = reports.list();
+        assertThat(after.occurrences()).isEqualTo(before.occurrences());
+        assertThat(after.unattributed()).isEqualTo(before.unattributed());
+        // Replayed poison re-inserts nothing and stages no second diagnostic.
+        assertThat(after.diagnostics().quarantinedCount()).isEqualTo(quarantined);
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.outbox", Long.class)).isEqualTo(diagnostics);
+    }
+
+    @Test
+    void i_stoppedProjectorWithABacklogTurnsStaleThenFreshAfterCatchingUp() throws Exception {
+        await(() -> reports.list().freshness().status().equals("FRESH"));
+        var container = listeners.getListenerContainer("reporting-fact-listener");
+        container.stop();
+        try {
+            UUID payment = UUID.randomUUID();
+            send(PAYMENT_TOPIC, payment, TestFacts.payment(payment, UUID.randomUUID(), 1, "PENDING", 700));
+            await(() -> reports.list().freshness().payment().status().equals("STALE"));
+            var stale = reports.list().freshness().payment();
+            assertThat(stale.lagRecords()).isEqualTo(1);
+            assertThat(stale.lagSeconds()).isGreaterThan(3);
+        } finally {
+            container.start();
+        }
+        await(() -> reports.list().freshness().status().equals("FRESH"));
+        assertThat(reports.list().freshness().payment().lagRecords()).isZero();
     }
 
     RecordMetadata send(String topic, UUID key, byte[] body) throws Exception {

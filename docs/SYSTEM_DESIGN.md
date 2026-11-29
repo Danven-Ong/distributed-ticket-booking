@@ -7,8 +7,8 @@ retries and lost messages without losing financial identities.
 **Status:** Catalog publication, holds, allocation, finalization, cancellation,
 payments and refunds run over Kafka. Payment keeps HTTP only to the provider and for
 read-only diagnostics. Reporting projects Booking and Payment facts into its own
-database; its read API and rebuild are in progress. The [API reference](api.md)
-documents implemented endpoints.
+database and serves a protected report. The [API reference](api.md) documents
+implemented endpoints.
 
 Non-goals: real charges, card storage or notifications; partial cancellation,
 transfer or dynamic pricing; editing published Catalog data; production HA on the
@@ -426,6 +426,16 @@ version, or a newer version that changes an immutable field (checkout occurrence
 amount, seats, creation time; payment checkout and amount), are quarantined. Reporting
 uses no receipts or stream positions, because a quarantined version must never block
 the versions after it.
+
+Reports are computed at read time in one repeatable-read snapshot: checkout counts and
+payment sums are aggregated separately per occurrence, then joined, so several attempts
+never multiply a booking. A payment whose checkout fact has not arrived is reported as
+unattributed. A lag sampler compares each fact topic's end offsets with the group's
+committed offsets every 5 s: a source is STALE without a recent sample or when behind for
+over 30 s, and REBUILDING from a fresh database or rebuild until both sources catch up.
+Freshness describes the data, not projector liveness; listener health is not yet part of
+readiness. The [offline rebuild](../scripts/README.md#reporting-rebuild) resets the group to the
+earliest offsets before truncating, so an interrupted rebuild replays harmlessly.
 
 ## Reliability patterns
 
