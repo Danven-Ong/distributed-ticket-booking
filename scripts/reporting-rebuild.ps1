@@ -11,12 +11,16 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $group = 'reporting-projections-v1'
-$compose = @('compose', '--project-directory', $root, '-p', $ComposeProject, '--profile', 'app')
 if (-not $env:REPORTING_READ_TOKEN) { throw 'Set REPORTING_READ_TOKEN to the value Reporting runs with' }
 
+# Finds containers by the labels Compose stamps on them, so the lookup never re-reads compose.yml and does not depend
+# on profiles, environment interpolation or the installed Compose version.
 function Get-Container([string]$service, [switch]$Running) {
-    $id = (docker @compose ps -a -q $service | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or -not $id) { throw "No $service container in Compose project $ComposeProject" }
+    $found = docker ps -a -q --filter "label=com.docker.compose.project=$ComposeProject" `
+        --filter "label=com.docker.compose.service=$service" 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "Could not list $service containers in Compose project ${ComposeProject}: $found" }
+    $id = $found | Select-Object -First 1
+    if (-not $id) { throw "No $service container in Compose project $ComposeProject" }
     if ($Running -and (docker inspect -f '{{.State.Running}}' $id) -ne 'true') { throw "$service is not running" }
     return $id
 }
