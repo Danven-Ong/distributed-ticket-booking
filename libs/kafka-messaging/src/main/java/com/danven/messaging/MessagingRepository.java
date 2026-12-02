@@ -118,7 +118,8 @@ public class MessagingRepository {
     }
 
     /**
-     * @return pending outbox count, oldest pending age in seconds and retained quarantine count
+     * @return pending outbox count, oldest pending age in seconds, retained quarantine count and unresolved quarantine
+     *     count
      */
     public Map<String, Object> diagnostics() {
         return db.queryForMap(
@@ -126,7 +127,8 @@ public class MessagingRepository {
                 SELECT count(*) FILTER (WHERE published_at IS NULL) AS pending_count,
                   COALESCE(EXTRACT(EPOCH FROM clock_timestamp()-min(created_at)
                     FILTER (WHERE published_at IS NULL)),0) AS oldest_age_seconds,
-                  (SELECT count(*) FROM messaging.quarantine) AS quarantine_count
+                  (SELECT count(*) FROM messaging.quarantine) AS quarantine_count,
+                  (SELECT count(*) FROM messaging.quarantine WHERE resolved_at IS NULL) AS unresolved_quarantine_count
                 FROM messaging.outbox
                 """);
     }
@@ -231,18 +233,43 @@ public class MessagingRepository {
      * @param topic source topic
      * @param partition source partition
      * @param offset source offset
+     * @param key original Kafka key, needed to replay the record; null if the record had none
      * @param raw original bytes, normalized by the caller if absent
      * @param reason diagnostic limited to the column length
      * @return one for a new quarantine record, zero if these source coordinates were already retained
      */
-    public int insertQuarantine(String topic, int partition, long offset, byte[] raw, String reason) {
+    public int insertQuarantine(String topic, int partition, long offset, String key, byte[] raw, String reason) {
         return db.update(
-                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,raw_body,reason) VALUES (?,?,?,?,?) ON"
-                        + " CONFLICT DO NOTHING",
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason) VALUES"
+                        + " (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                 topic,
                 partition,
                 offset,
+                key,
                 raw,
                 reason);
+    }
+
+    /**
+     * Queues a message that may already exist, such as a quarantine diagnostic whose deterministic identity was used by
+     * an earlier quarantine of the same coordinates.
+     *
+     * @param id stable outgoing message identity
+     * @param stream stream type
+     * @param aggregate routing identity
+     * @param sequence contiguous positive sequence within the stream
+     * @param topic destination topic
+     * @param body serialized immutable message
+     */
+    public void enqueueOnce(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
+        db.update(
+                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES (?,?,?,?,?,?)"
+                        + " ON CONFLICT DO NOTHING",
+                id,
+                stream,
+                aggregate,
+                sequence,
+                topic,
+                body);
     }
 }

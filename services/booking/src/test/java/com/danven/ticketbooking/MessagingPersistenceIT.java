@@ -92,7 +92,7 @@ class MessagingPersistenceIT {
         db.execute(
                 "CREATE TRIGGER fail_diagnostic BEFORE INSERT ON messaging.outbox FOR EACH ROW EXECUTE FUNCTION messaging.fail_diagnostic()");
         try {
-            assertThatThrownBy(() -> messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported"))
+            assertThatThrownBy(() -> messages.quarantine(topic, 0, 1, "key", new byte[] {1, 2, 3}, "unsupported"))
                     .hasMessageContaining("diagnostic-write-failed");
             assertThat(
                             db.queryForObject(
@@ -102,7 +102,7 @@ class MessagingPersistenceIT {
             db.execute("DROP TRIGGER fail_diagnostic ON messaging.outbox");
             db.execute("DROP FUNCTION messaging.fail_diagnostic()");
         }
-        messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported");
+        messages.quarantine(topic, 0, 1, "key", new byte[] {1, 2, 3}, "unsupported");
         var work = outbox.claim();
         assertThat(work.topic()).isEqualTo("messaging.quarantine.v1");
         outbox.failed(work);
@@ -114,7 +114,7 @@ class MessagingPersistenceIT {
                                 Boolean.class,
                                 work.id()))
                 .isTrue();
-        messages.quarantine(topic, 0, 1, new byte[] {1, 2, 3}, "unsupported");
+        messages.quarantine(topic, 0, 1, "key", new byte[] {1, 2, 3}, "unsupported");
         assertThat(db.queryForObject("SELECT count(*) FROM messaging.outbox WHERE id=?", Integer.class, work.id()))
                 .isEqualTo(1);
         db.update("DELETE FROM messaging.outbox WHERE id=?", work.id());

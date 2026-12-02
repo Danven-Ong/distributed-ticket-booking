@@ -241,7 +241,7 @@ class MessagingMaintenanceIT {
 
             var reporting = new MessagingCleanupService(maintenance, tx, settings(false, 500));
 
-            assertThat(reporting.run()).isEqualTo(new MessagingCleanupService.Result(1, 0));
+            assertThat(reporting.run()).isEqualTo(new MessagingCleanupService.Result(1, 0, 0));
         } finally {
             db.execute("ALTER TABLE messaging.receipt_hidden RENAME TO receipt");
         }
@@ -252,14 +252,181 @@ class MessagingMaintenanceIT {
         assertThatThrownBy(
                         () ->
                                 new MessagingCleanupService.Settings(
-                                        Duration.ofDays(8), Duration.ofDays(14), true, 500, Duration.ofSeconds(2)))
+                                        Duration.ofDays(8),
+                                        Duration.ofDays(14),
+                                        true,
+                                        Duration.ofDays(30),
+                                        true,
+                                        500,
+                                        Duration.ofSeconds(2)))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("P15D");
     }
 
+    @Test
+    void resolvedQuarantineIsPrunedAfterItsWindowButUnresolvedAndReportingRowsAreKept() {
+        quarantined("t", 1, "k", bytes("old resolved"), false);
+        quarantined("t", 2, "k", bytes("recent resolved"), false);
+        quarantined("t", 3, "k", bytes("old unresolved"), false);
+        db.update(
+                "UPDATE messaging.quarantine SET resolved_at=clock_timestamp()-interval '31 days',resolution='DISCARDED'"
+                        + " WHERE offset_id=1");
+        db.update(
+                "UPDATE messaging.quarantine SET resolved_at=clock_timestamp()-interval '29 days',resolution='DISCARDED'"
+                        + " WHERE offset_id=2");
+        db.update("UPDATE messaging.quarantine SET created_at=clock_timestamp()-interval '90 days' WHERE offset_id=3");
+
+        assertThat(new MessagingCleanupService(maintenance, tx, reportingSettings()).run().quarantine())
+                .as("Reporting keeps resolved rows: a rebuild would re-quarantine a pruned poison fact as new")
+                .isZero();
+        assertThat(cleanup.run().quarantine()).isEqualTo(1);
+
+        assertThat(db.queryForList("SELECT offset_id FROM messaging.quarantine ORDER BY offset_id", Long.class))
+                .containsExactly(2L, 3L);
+    }
+
+    @Test
+    void quarantiningCoordinatesAgainAfterTheirRowWasPrunedReusesTheDiagnosticIdentity() {
+        receipts.quarantine("t", 0, 7, "k", bytes("poison"), "Unsupported message");
+        db.update(
+                "UPDATE messaging.quarantine SET resolved_at=clock_timestamp()-interval '31 days',"
+                        + "resolution='DISCARDED'");
+        cleanup.run();
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.quarantine", Long.class)).isZero();
+
+        // A Reporting-style rebuild, or a reset group, reads the same record again.
+        receipts.quarantine("t", 0, 7, "k", bytes("poison"), "Unsupported message");
+
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.quarantine", Long.class)).isEqualTo(1L);
+        assertThat(db.queryForObject(
+                        "SELECT count(*) FROM messaging.outbox WHERE topic='messaging.quarantine.v1'", Long.class))
+                .isEqualTo(1L);
+    }
+
+    @Test
+    void replayAppliesTheStoredRecordOnceAndResolvesIt() {
+        UUID aggregate = UUID.randomUUID(), id = UUID.randomUUID();
+        var effects = new AtomicInteger();
+        var replays = replays(effects);
+        quarantined("t.apply", 10, key(aggregate, 1, id), body(id), true);
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+        assertThat(replays.replayNext()).as("nothing else requested").isEmpty();
+
+        assertThat(effects).hasValue(1);
+        assertThat(position(aggregate).sequence()).isEqualTo(1L);
+        assertThat(db.queryForMap(
+                        "SELECT resolution,resolved_at IS NOT NULL resolved,replay_requested_at IS NULL cleared,"
+                                + "replay_error FROM messaging.quarantine WHERE offset_id=10"))
+                .containsEntry("resolution", "REPLAYED")
+                .containsEntry("resolved", true)
+                .containsEntry("cleared", true)
+                .containsEntry("replay_error", null);
+
+        // The same record quarantined again at other coordinates is an exact duplicate: resolved, never reapplied.
+        quarantined("t.apply", 11, key(aggregate, 1, id), body(id), true);
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+        assertThat(effects).hasValue(1);
+    }
+
+    @Test
+    void replayRefusesAMissingPredecessorOrAStillInvalidRecordAndLeavesThemUnresolved() {
+        UUID aggregate = UUID.randomUUID(), first = UUID.randomUUID(), third = UUID.randomUUID();
+        var effects = new AtomicInteger();
+        var replays = replays(effects);
+        receipts.receive(body(first), first, SOURCE, aggregate, 1, effects::incrementAndGet);
+        quarantined("t.apply", 20, key(aggregate, 3, third), body(third), true);
+        quarantined("t.invalid", 21, "k", bytes("still bad"), true);
+        quarantined("t.unknown", 22, "k", bytes("no handler"), true);
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.PREDECESSOR_MISSING);
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.INVALID);
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.INVALID);
+        assertThat(replays.replayNext()).isEmpty();
+
+        assertThat(effects).hasValue(1);
+        assertThat(position(aggregate).sequence()).isEqualTo(1L);
+        assertThat(db.queryForList(
+                        "SELECT offset_id||':'||replay_error FROM messaging.quarantine WHERE resolved_at IS NULL AND"
+                                + " replay_requested_at IS NULL ORDER BY offset_id",
+                        String.class))
+                .containsExactly(
+                        "20:predecessor missing; replay it first",
+                        "21:still invalid",
+                        "22:No single replay handler for topic t.unknown");
+    }
+
+    @Test
+    void replayInfrastructureFailureKeepsTheRequestForTheNextRun() {
+        var replays = replays(new AtomicInteger());
+        quarantined("t.broken", 30, "k", bytes("fine"), true);
+
+        assertThatThrownBy(replays::replayNext).isInstanceOf(IllegalStateException.class);
+
+        assertThat(db.queryForMap(
+                        "SELECT replay_requested_at IS NOT NULL requested,resolved_at IS NULL unresolved,replay_error"
+                                + " FROM messaging.quarantine WHERE offset_id=30"))
+                .containsEntry("requested", true)
+                .containsEntry("unresolved", true)
+                .containsEntry("replay_error", null);
+    }
+
+    /**
+     * Replays like a service listener: {@code t.apply} keys carry {@code aggregate:sequence:messageId} for the shared
+     * receipt path, {@code t.invalid} still fails validation and {@code t.broken} fails like a database outage.
+     */
+    private QuarantineReplayService replays(AtomicInteger effects) {
+        QuarantineReplayHandler handler =
+                new QuarantineReplayHandler() {
+                    @Override
+                    public boolean supports(String topic) {
+                        return topic.equals("t.apply") || topic.equals("t.invalid") || topic.equals("t.broken");
+                    }
+
+                    @Override
+                    public void replay(String topic, String key, byte[] raw) {
+                        switch (topic) {
+                            case "t.invalid" -> throw new InvalidMessageException("still invalid");
+                            case "t.broken" -> throw new IllegalStateException("database unavailable");
+                            default -> {
+                                String[] parts = key.split(":");
+                                receipts.receive(
+                                        raw,
+                                        UUID.fromString(parts[2]),
+                                        SOURCE,
+                                        UUID.fromString(parts[0]),
+                                        Long.parseLong(parts[1]),
+                                        effects::incrementAndGet);
+                            }
+                        }
+                    }
+                };
+        return new QuarantineReplayService(maintenance, tx, List.of(handler));
+    }
+
+    private void quarantined(String topic, long offset, String key, byte[] raw, boolean requested) {
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason,"
+                        + "replay_requested_at) VALUES (?,0,?,?,?,'fixture',?)",
+                topic,
+                offset,
+                key,
+                raw,
+                requested ? java.sql.Timestamp.from(java.time.Instant.now().minusSeconds(60 - offset)) : null);
+    }
+
+    private static String key(UUID aggregate, long sequence, UUID id) {
+        return aggregate + ":" + sequence + ":" + id;
+    }
+
     private static MessagingCleanupService.Settings settings(boolean receipts, int batch) {
         return new MessagingCleanupService.Settings(
-                Duration.ofDays(8), Duration.ofDays(15), receipts, batch, Duration.ofSeconds(5));
+                Duration.ofDays(8), Duration.ofDays(15), receipts, Duration.ofDays(30), receipts, batch,
+                Duration.ofSeconds(5));
+    }
+
+    private static MessagingCleanupService.Settings reportingSettings() {
+        return settings(false, 500);
     }
 
     private UUID apply(UUID aggregate, long sequence) {

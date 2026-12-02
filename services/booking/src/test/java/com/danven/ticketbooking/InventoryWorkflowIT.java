@@ -297,6 +297,74 @@ class InventoryWorkflowIT {
         }
     }
 
+    /**
+     * A CreateHold quarantined long ago and replayed now behaves like a very late delivery: Inventory decides from its
+     * own database time, so the aged command gets the deterministic rejection and never becomes a stale hold.
+     */
+    @Test
+    void replayedAgedHoldCommandIsRejectedNeverAStaleHold() throws Exception {
+        var e = event(1);
+        publish(e);
+        var binding = catalog.status(e.id());
+        UUID hold = UUID.randomUUID(), operation = UUID.randomUUID();
+        var a =
+                new Allocation(
+                        owner("alice"),
+                        e.id(),
+                        hold,
+                        null,
+                        null,
+                        null,
+                        e.seats(),
+                        Instant.now().minusSeconds(600),
+                        null,
+                        null,
+                        null,
+                        null);
+        // The exact bytes Booking would publish; rolled back, so Kafka never carries this command.
+        String body =
+                tx.execute(
+                        s -> {
+                            messages.workflow(
+                                    "CreateHold",
+                                    operation,
+                                    "hold",
+                                    hold,
+                                    operation,
+                                    operation,
+                                    binding.version(),
+                                    binding.contentHash(),
+                                    null,
+                                    null,
+                                    a);
+                            s.setRollbackOnly();
+                            return db.queryForObject(
+                                    "SELECT body FROM messaging.outbox WHERE aggregate_id=? AND stream_type='hold'",
+                                    String.class,
+                                    hold);
+                        });
+        long offset = 3_000_000L + new java.util.Random().nextInt(1_000_000);
+        inventory.sql.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason,"
+                        + "replay_requested_at) VALUES ('inventory.commands.v1',0,?,?,?,'Unsupported allocation"
+                        + " command',clock_timestamp())",
+                offset,
+                hold.toString(),
+                body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        await(
+                () ->
+                        inventory.sql.queryForObject(
+                                        "SELECT count(*) FROM messaging.quarantine WHERE offset_id=? AND"
+                                                + " resolution='REPLAYED'",
+                                        Integer.class,
+                                        offset)
+                                == 1);
+        assertThat(inventoryResult(operation).path("outcome").asText()).isEqualTo("REJECTED");
+        assertThat(inventory.sql.queryForObject("SELECT count(*) FROM inventory.hold WHERE id=?", Integer.class, hold))
+                .isZero();
+    }
+
     @Test
     void successfulPaymentWaitsForFinalizationAndMissingResultNeverAuthorizesRefund() throws Exception {
         var e = event(2);

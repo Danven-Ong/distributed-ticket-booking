@@ -108,7 +108,13 @@ class MessagingRetentionMigrationIT {
                             new MessagingMaintenanceRepository(db),
                             tx,
                             new MessagingCleanupService.Settings(
-                                    Duration.ofDays(8), Duration.ofDays(15), true, 500, Duration.ofSeconds(5)));
+                                    Duration.ofDays(8),
+                                    Duration.ofDays(15),
+                                    true,
+                                    Duration.ofDays(30),
+                                    true,
+                                    500,
+                                    Duration.ofSeconds(5)));
             var effects = new AtomicInteger();
             UUID eleventh = UUID.randomUUID();
             receipts.receive(body(eleventh), eleventh, source, aggregate, 11, effects::incrementAndGet);

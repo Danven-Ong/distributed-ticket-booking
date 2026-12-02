@@ -2,6 +2,7 @@ package com.danven.reporting.messaging;
 
 import com.danven.messaging.InvalidMessageException;
 import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.QuarantineReplayHandler;
 import com.danven.reporting.ProjectionService;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -15,7 +16,7 @@ import org.springframework.stereotype.Component;
  * offset advances only after the projection or quarantine transaction has committed.
  */
 @Component
-public class KafkaFactListener {
+public class KafkaFactListener implements QuarantineReplayHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaFactListener.class);
     private final FactMessageReader reader;
     private final ProjectionService projections;
@@ -43,17 +44,15 @@ public class KafkaFactListener {
             autoStartup = "${reporting.projector.enabled:true}")
     public void receive(ConsumerRecord<String, byte[]> record) {
         try {
-            var fact = reader.read(record.topic(), record.key(), record.value());
-            var outcome = projections.apply(fact, record.value());
-            log.debug(
-                    "Fact projected topic={} aggregate={} version={} outcome={}",
-                    record.topic(),
-                    fact.aggregateId(),
-                    fact.sequence(),
-                    outcome);
+            process(record.topic(), record.key(), record.value());
         } catch (InvalidMessageException invalid) {
             quarantine.quarantine(
-                    record.topic(), record.partition(), record.offset(), record.value(), invalid.getMessage());
+                    record.topic(),
+                    record.partition(),
+                    record.offset(),
+                    record.key(),
+                    record.value(),
+                    invalid.getMessage());
             log.warn(
                     "Kafka record quarantined topic={} partition={} offset={} reason={}",
                     record.topic(),
@@ -61,5 +60,27 @@ public class KafkaFactListener {
                     record.offset(),
                     invalid.getMessage());
         }
+    }
+
+    @Override
+    public boolean supports(String topic) {
+        return ReportingFactContracts.CHECKOUT_TOPIC.equals(topic) || ReportingFactContracts.PAYMENT_TOPIC.equals(topic);
+    }
+
+    /** Replays through the version fence: a stale or already stored version is ignored, never re-applied. */
+    @Override
+    public void replay(String topic, String key, byte[] raw) {
+        process(topic, key, raw);
+    }
+
+    private void process(String topic, String key, byte[] raw) {
+        var fact = reader.read(topic, key, raw);
+        var outcome = projections.apply(fact, raw);
+        log.debug(
+                "Fact projected topic={} aggregate={} version={} outcome={}",
+                topic,
+                fact.aggregateId(),
+                fact.sequence(),
+                outcome);
     }
 }

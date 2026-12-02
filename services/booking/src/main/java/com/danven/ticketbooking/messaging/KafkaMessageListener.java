@@ -1,28 +1,43 @@
 package com.danven.ticketbooking.messaging;
 
+import com.danven.messaging.QuarantineReplayHandler;
+
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
-/** Invokes the receipt/effect/outbox transaction; returning permits Spring to commit the source offset. */
+/**
+ * Invokes the receipt/effect/outbox transaction; returning permits Spring to commit the source offset. A quarantined
+ * record from these topics is replayed through the same path.
+ */
 @Component
 @ConditionalOnProperty(name = "messaging.enabled", havingValue = "true")
-public class KafkaMessageListener {
+public class KafkaMessageListener implements QuarantineReplayHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaMessageListener.class);
     private final MessagingService messages;
     private final List<MessageHandler> handlers;
+    private final Set<String> topics;
 
     /**
      * @param messages service-owned transactions
      * @param handlers service-owned domain workflows
+     * @param topics comma-separated topics this listener consumes
      */
-    public KafkaMessageListener(MessagingService messages, List<MessageHandler> handlers) {
+    public KafkaMessageListener(
+            MessagingService messages,
+            List<MessageHandler> handlers,
+            @Value("${messaging.input-topic}") String topics) {
         this.messages = messages;
         this.handlers = handlers;
+        this.topics = Arrays.stream(topics.split(",")).map(String::trim).collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -35,31 +50,15 @@ public class KafkaMessageListener {
             topics = "#{'${messaging.input-topic}'.split(',')}")
     public void receive(ConsumerRecord<String, byte[]> record) {
         try {
-            messages.receive(
-                    record.value(),
-                    record.key(),
-                    "inventory",
-                    record.topic(),
-                    message -> {
-                        var selected = handlers.stream().filter(h -> h.supports(message)).toList();
-                        if (selected.size() != 1) {
-                            throw new MessageContracts.Invalid("Unsupported message handler");
-                        }
-                        try (var operation = MDC.putCloseable("operationId", message.operationId().toString());
-                                var correlation =
-                                        MDC.putCloseable("correlationId", message.correlationId().toString())) {
-                            selected.getFirst().apply(message);
-                            log.info(
-                                    "Kafka effect staged type={} messageId={} operationId={} correlationId={}",
-                                    message.type(),
-                                    message.messageId(),
-                                    message.operationId(),
-                                    message.correlationId());
-                        }
-                    });
+            process(record.topic(), record.key(), record.value());
         } catch (com.danven.messaging.InvalidMessageException invalid) {
             messages.quarantine(
-                    record.topic(), record.partition(), record.offset(), record.value(), invalid.getMessage());
+                    record.topic(),
+                    record.partition(),
+                    record.offset(),
+                    record.key(),
+                    record.value(),
+                    invalid.getMessage());
             log.warn(
                     "Kafka record quarantined topic={} partition={} offset={} reason={}",
                     record.topic(),
@@ -67,5 +66,39 @@ public class KafkaMessageListener {
                     record.offset(),
                     invalid.getMessage());
         }
+    }
+
+    @Override
+    public boolean supports(String topic) {
+        return topics.contains(topic);
+    }
+
+    @Override
+    public void replay(String topic, String key, byte[] raw) {
+        process(topic, key, raw);
+    }
+
+    private void process(String topic, String key, byte[] raw) {
+        messages.receive(
+                raw,
+                key,
+                "inventory",
+                topic,
+                message -> {
+                    var selected = handlers.stream().filter(h -> h.supports(message)).toList();
+                    if (selected.size() != 1) {
+                        throw new MessageContracts.Invalid("Unsupported message handler");
+                    }
+                    try (var operation = MDC.putCloseable("operationId", message.operationId().toString());
+                            var correlation = MDC.putCloseable("correlationId", message.correlationId().toString())) {
+                        selected.getFirst().apply(message);
+                        log.info(
+                                "Kafka effect staged type={} messageId={} operationId={} correlationId={}",
+                                message.type(),
+                                message.messageId(),
+                                message.operationId(),
+                                message.correlationId());
+                    }
+                });
     }
 }

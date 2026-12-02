@@ -24,10 +24,11 @@ public class MessagingDiagnosticsWorker {
         try {
             var status = outbox.diagnostics();
             log.info(
-                    "Messaging backlog pending={} oldestAgeSeconds={} retainedQuarantine={}",
+                    "Messaging backlog pending={} oldestAgeSeconds={} retainedQuarantine={} unresolvedQuarantine={}",
                     status.get("pending_count"),
                     status.get("oldest_age_seconds"),
-                    status.get("quarantine_count"));
+                    status.get("quarantine_count"),
+                    status.get("unresolved_quarantine_count"));
         } catch (RuntimeException failure) {
             log.warn("Messaging diagnostics unavailable error={}", failure.getClass().getSimpleName());
         }

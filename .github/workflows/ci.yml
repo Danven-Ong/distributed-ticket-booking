@@ -96,6 +96,9 @@ jobs:
           ./.github/scripts/checkout-smoke.ps1 -SeatOffset 2 -ResultFile .cache/reporting/checkout-2.json
           ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline-2.json -CheckoutResult .cache/reporting/checkout-2.json
           ./.github/scripts/reporting-smoke.ps1 -Mode Quarantine -ComposeProject distributed-ticket-booking
+      - name: Quarantine repair
+        shell: pwsh
+        run: ./.github/scripts/quarantine-repair-smoke.ps1 -ComposeProject distributed-ticket-booking
       - name: Messaging retention
         shell: pwsh
         run: |

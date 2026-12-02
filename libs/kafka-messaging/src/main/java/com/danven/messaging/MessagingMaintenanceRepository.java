@@ -128,6 +128,86 @@ public class MessagingMaintenanceRepository {
     }
 
     /**
+     * Deletes quarantine rows an operator resolved long ago; unresolved rows are never candidates.
+     *
+     * @param retention minimum age since resolution
+     * @param limit batch size
+     * @return deleted rows
+     */
+    public int pruneResolvedQuarantine(Duration retention, int limit) {
+        return db.update(
+                """
+                DELETE FROM messaging.quarantine q USING (
+                  SELECT topic,partition_id,offset_id FROM messaging.quarantine
+                  WHERE resolved_at IS NOT NULL AND resolved_at<clock_timestamp()-make_interval(secs=>?)
+                  ORDER BY resolved_at LIMIT ? FOR UPDATE SKIP LOCKED
+                ) d WHERE q.topic=d.topic AND q.partition_id=d.partition_id AND q.offset_id=d.offset_id
+                """,
+                (double) retention.toSeconds(),
+                limit);
+    }
+
+    /**
+     * Locks the oldest requested replay until the caller's transaction ends; another instance skips it.
+     *
+     * @return the requested record, if any
+     */
+    public Optional<QuarantinedRecord> claimReplay() {
+        return db.query(
+                        """
+                        SELECT topic,partition_id,offset_id,record_key,raw_body FROM messaging.quarantine
+                        WHERE replay_requested_at IS NOT NULL AND resolved_at IS NULL
+                        ORDER BY replay_requested_at,topic,partition_id,offset_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                        """,
+                        (r, n) ->
+                                new QuarantinedRecord(
+                                        r.getString(1), r.getInt(2), r.getLong(3), r.getString(4), r.getBytes(5)))
+                .stream()
+                .findFirst();
+    }
+
+    /**
+     * @param record a claimed record whose replay just applied, or was an exact duplicate, in this transaction
+     */
+    public void markReplayed(QuarantinedRecord record) {
+        db.update(
+                "UPDATE messaging.quarantine SET resolved_at=clock_timestamp(),resolution='REPLAYED',"
+                        + "resolution_note='Replayed from the stored bytes',replay_requested_at=NULL,replay_error=NULL"
+                        + " WHERE topic=? AND partition_id=? AND offset_id=?",
+                record.topic(),
+                record.partition(),
+                record.offset());
+    }
+
+    /**
+     * Clears the request and records why the replay was refused; the row stays unresolved.
+     *
+     * @param record the claimed record
+     * @param error reason, limited to the column length
+     * @return one if the request was still pending
+     */
+    public int recordReplayError(QuarantinedRecord record, String error) {
+        return db.update(
+                "UPDATE messaging.quarantine SET replay_requested_at=NULL,replay_error=? WHERE topic=? AND"
+                        + " partition_id=? AND offset_id=? AND replay_requested_at IS NOT NULL AND resolved_at IS NULL",
+                error.substring(0, Math.min(200, error.length())),
+                record.topic(),
+                record.partition(),
+                record.offset());
+    }
+
+    /**
+     * A quarantined Kafka record, identified by its source coordinates.
+     *
+     * @param topic source topic
+     * @param partition source partition
+     * @param offset source offset
+     * @param key original Kafka key, null for rows quarantined before keys were stored
+     * @param raw original bytes
+     */
+    public record QuarantinedRecord(String topic, int partition, long offset, String key, byte[] raw) {}
+
+    /**
      * Highest pruned receipt sequence of one stream in one batch.
      *
      * @param producer scoped source stream

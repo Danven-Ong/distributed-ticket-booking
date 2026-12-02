@@ -4,6 +4,7 @@ import static com.danven.payment.messaging.PaymentMessageContracts.*;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.messaging.QuarantineReplayService;
 import com.danven.payment.messaging.MessageHandler;
 import com.danven.payment.messaging.MessagingService;
 import com.danven.payment.messaging.PaymentFactContracts;
@@ -52,7 +53,9 @@ import java.util.concurrent.*;
             "messaging.relay-delay-ms=50",
             "payment.worker.enabled=false",
             // Fixed so the test does not depend on a BOOKING_PAYMENT_TOKEN set in the environment (CI sets one).
-            "payment.booking-token=booking-payment-local"
+            "payment.booking-token=booking-payment-local",
+            // Replay is driven directly by the test, not the 5-second worker.
+            "messaging.replay.initial-delay=PT1H"
         })
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class PaymentMessagingIT {
@@ -91,6 +94,7 @@ class PaymentMessagingIT {
     @Autowired MessageHandler handler;
     @Autowired PaymentService payments;
     @Autowired KafkaListenerEndpointRegistry registry;
+    @Autowired QuarantineReplayService replays;
     @LocalServerPort int port;
 
     KafkaProducer<String, byte[]> producer;
@@ -510,6 +514,37 @@ class PaymentMessagingIT {
                         .build(),
                 HttpResponse.BodyHandlers.discarding());
         assertThat(anonymous.statusCode()).isEqualTo(401);
+    }
+
+    /**
+     * A quarantined RequestPayment whose Kafka record is gone, and a re-send of the same operation waiting behind it:
+     * Replay applies the original, the re-send converges on the same attempt, and no second attempt is ever created.
+     */
+    @Test
+    void n_replayedPaymentCommandConvergesOnOneAttemptByOperation() throws Exception {
+        UUID checkout = UUID.randomUUID(), operation = UUID.randomUUID();
+        var deadline = inMinutes(5);
+        String original = requestPayment(checkout, operation, 900, deadline, null);
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason,"
+                        + "replay_requested_at) VALUES (?,0,?,?,?,'Unsupported message',clock_timestamp())",
+                COMMAND_TOPIC,
+                2_000_000L + new Random().nextInt(1_000_000),
+                checkout.toString(),
+                original.getBytes());
+        var resent = send(requestPayment(checkout, operation, 900, deadline, null));
+        Thread.sleep(2000);
+        assertThat(count("payment.attempt WHERE checkout_id=?", checkout)).as("the re-send waits on sequence 1").isZero();
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+
+        await(() -> committed(resent) > resent.offset() && results(checkout, "PaymentAccepted").size() == 2);
+        var accepted = results(checkout, "PaymentAccepted");
+        assertThat(accepted.get(1).payload().paymentId()).isEqualTo(accepted.get(0).payload().paymentId());
+        assertThat(count("payment.attempt WHERE checkout_id=?", checkout)).isEqualTo(1);
+        assertThat(count("payment.operation WHERE id=?", operation)).isEqualTo(1);
+        assertThat(count("messaging.quarantine WHERE record_key=? AND resolution='REPLAYED'", checkout.toString()))
+                .isEqualTo(1);
     }
 
     // ---- helpers ----

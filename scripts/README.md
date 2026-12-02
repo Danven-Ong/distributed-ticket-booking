@@ -7,6 +7,7 @@
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
+| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -78,11 +79,26 @@ undo them.
 
 ## Message repair
 
-1. Stop the affected consumer, inspect the quarantined message and the owner's state,
-   and fix decoding or handling.
-2. If successors wait on a sequence gap, reset the stopped group's partition to the
-   quarantined offset and resume. Never skip a domain sequence to clear lag.
-3. Preserve message and operation IDs. Changed business intent needs a new operation.
+`messaging-quarantine.ps1 -ComposeProject <p> -Service booking|inventory|payment|reporting`
+works on one service's quarantine. `List` and `Show` are read-only; `Replay` and `Resolve`
+change nothing without `-Confirm`. It never edits stored bytes, offsets or stream positions.
+
+1. `-Mode List`, then `-Mode Show -Topic <t> -Partition <n> -Offset <o>` to read the stored
+   body and any stream waiting on it. Fix decoding or handling and deploy the consumer.
+2. `-Mode Replay ... -Confirm` applies the stored bytes through the service's own listener
+   path and resolves the row `REPLAYED`. It works after Kafka has deleted the original,
+   needs no consumer stop, and a blocked successor then drains on its next retry. An
+   already applied record resolves as a duplicate; a missing predecessor or still-invalid
+   bytes are refused with the reason, and the row stays unresolved. Replay oldest first.
+   Rows quarantined before keys were stored need `-Key <original key>` after `Show`.
+3. Otherwise `-Mode Resolve -Resolution REPROCESSED|DISCARDED -Note "..." -Confirm`.
+   `REPROCESSED`: the record was re-read after a partition reset, which still works while
+   Kafka retains it (and for empty values). `DISCARDED`: no effect is owed. Discarding never
+   advances a stream, so never discard to clear a gap.
+4. Preserve message and operation IDs. Changed business intent needs a new operation.
+
+Replay recovers the quarantined record only. A partition blocked longer than topic retention
+loses its unread successors from Kafka, so repair blocked partitions within 7 days.
 
 An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
 by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`

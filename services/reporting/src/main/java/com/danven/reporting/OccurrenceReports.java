@@ -77,9 +77,11 @@ public final class OccurrenceReports {
     public record Freshness(String status, SourceFreshness booking, SourceFreshness payment) {}
 
     /**
-     * @param quarantinedCount retained quarantined records; a FRESH projection can still be missing these facts
+     * @param quarantinedCount retained quarantined records, resolved or not
+     * @param unresolvedQuarantinedCount quarantined records no operator has resolved; a FRESH projection can still be
+     *     missing these facts
      */
-    public record Diagnostics(long quarantinedCount) {}
+    public record Diagnostics(long quarantinedCount, long unresolvedQuarantinedCount) {}
 
     /**
      * @param generatedAt Reporting database time of the read

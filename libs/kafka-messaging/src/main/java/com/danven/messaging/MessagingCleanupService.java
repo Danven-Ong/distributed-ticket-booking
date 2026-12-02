@@ -5,8 +5,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 
 /**
- * Bounded retention for messaging history. Published outbox rows go after {@code outboxRetention}; receipts after
- * {@code receiptRetention}, together with their stream's pruned-through watermark. Receipts must outlive every copy
+ * Bounded retention for messaging history. Published outbox rows go after {@code outboxRetention}; resolved quarantine
+ * rows after {@code quarantineRetention}; receipts after {@code receiptRetention}, together with their stream's
+ * pruned-through watermark. Receipts must outlive every copy
  * Kafka can still redeliver: workflow topics retain 7 days and roll segments every 7 days, so a record can survive about
  * 14 days. A relay paused past its lease can still re-send later than any window; {@link MessageReceiptService}
  * classifies that copy by the watermark instead.
@@ -44,12 +45,22 @@ public class MessagingCleanupService {
      */
     public Result run() {
         long deadline = System.nanoTime() + settings.budget().toNanos();
-        int outbox = 0, receipts = 0;
+        int outbox = 0, receipts = 0, quarantine = 0;
         int batch;
         do {
             batch = tx.execute(s -> repository.pruneOutbox(settings.outboxRetention(), settings.batchSize()));
             outbox += batch;
         } while (batch == settings.batchSize() && System.nanoTime() < deadline);
+        if (settings.resolvedQuarantine()) {
+            do {
+                batch =
+                        tx.execute(
+                                s ->
+                                        repository.pruneResolvedQuarantine(
+                                                settings.quarantineRetention(), settings.batchSize()));
+                quarantine += batch;
+            } while (batch == settings.batchSize() && System.nanoTime() < deadline);
+        }
         if (settings.receipts()) {
             do {
                 batch =
@@ -64,7 +75,7 @@ public class MessagingCleanupService {
                 receipts += batch;
             } while (batch == settings.batchSize() && System.nanoTime() < deadline);
         }
-        return new Result(outbox, receipts);
+        return new Result(outbox, receipts, quarantine);
     }
 
     /**
@@ -74,15 +85,27 @@ public class MessagingCleanupService {
      * @param receiptRetention age after processing before a receipt is deleted; at least
      *     {@link #MINIMUM_RECEIPT_RETENTION}
      * @param receipts whether this service has receipts to prune (false for Reporting)
+     * @param quarantineRetention age after resolution before a quarantine row is deleted
+     * @param resolvedQuarantine whether resolved quarantine rows are pruned (false for Reporting, whose rebuild would
+     *     re-quarantine a pruned poison fact as new)
      * @param batchSize rows per batch transaction, between 1 and 5000
      * @param budget elapsed budget per run, checked between batches
      */
     public record Settings(
-            Duration outboxRetention, Duration receiptRetention, boolean receipts, int batchSize, Duration budget) {
+            Duration outboxRetention,
+            Duration receiptRetention,
+            boolean receipts,
+            Duration quarantineRetention,
+            boolean resolvedQuarantine,
+            int batchSize,
+            Duration budget) {
         /** Rejects windows that could delete a receipt while Kafka can still redeliver its message. */
         public Settings {
             if (outboxRetention.isNegative() || outboxRetention.isZero()) {
                 throw new IllegalArgumentException("messaging.cleanup.outbox-retention must be positive");
+            }
+            if (quarantineRetention.isNegative() || quarantineRetention.isZero()) {
+                throw new IllegalArgumentException("messaging.cleanup.resolved-quarantine-retention must be positive");
             }
             if (receiptRetention.compareTo(MINIMUM_RECEIPT_RETENTION) < 0) {
                 throw new IllegalArgumentException("messaging.cleanup.receipt-retention must be at least P15D");
@@ -96,11 +119,12 @@ public class MessagingCleanupService {
     /**
      * @param outbox published outbox rows deleted
      * @param receipts receipts deleted
+     * @param quarantine resolved quarantine rows deleted
      */
-    public record Result(int outbox, int receipts) {
+    public record Result(int outbox, int receipts, int quarantine) {
         /** @return whether anything was deleted */
         public boolean any() {
-            return outbox + receipts > 0;
+            return outbox + receipts + quarantine > 0;
         }
     }
 }

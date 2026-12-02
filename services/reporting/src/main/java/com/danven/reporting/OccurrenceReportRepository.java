@@ -87,9 +87,11 @@ class OccurrenceReportRepository {
     }
 
     /**
-     * @return retained quarantined records of every source
+     * @return retained and unresolved quarantined records of every source
      */
-    long quarantined() {
-        return db.queryForObject("SELECT count(*) FROM messaging.quarantine", Long.class);
+    OccurrenceReports.Diagnostics diagnostics() {
+        return db.queryForObject(
+                "SELECT count(*),count(*) FILTER (WHERE resolved_at IS NULL) FROM messaging.quarantine",
+                (r, n) -> new OccurrenceReports.Diagnostics(r.getLong(1), r.getLong(2)));
     }
 }

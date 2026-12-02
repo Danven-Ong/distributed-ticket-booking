@@ -46,6 +46,8 @@ messaging:
   cleanup:
     # No receipt table: facts are deduplicated by projection version, so only published diagnostics are pruned.
     receipts: false
+    # Fact topics keep every version: a rebuild would re-quarantine a pruned poison fact as new, so resolved rows stay.
+    resolved-quarantine: false
 reporting:
   read-token: ${REPORTING_READ_TOKEN}
   projector:

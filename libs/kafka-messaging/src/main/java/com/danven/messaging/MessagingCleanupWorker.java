@@ -27,7 +27,11 @@ public class MessagingCleanupWorker {
         try {
             var result = cleanup.run();
             if (result.any()) {
-                log.info("Messaging cleanup outbox={} receipts={}", result.outbox(), result.receipts());
+                log.info(
+                        "Messaging cleanup outbox={} receipts={} resolvedQuarantine={}",
+                        result.outbox(),
+                        result.receipts(),
+                        result.quarantine());
             }
         } catch (RuntimeException failure) {
             log.warn("Messaging cleanup deferred error={}", failure.getClass().getSimpleName());

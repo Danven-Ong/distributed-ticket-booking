@@ -89,16 +89,18 @@ public class MessageReceiptService {
     }
 
     /**
-     * Saves poison bytes and a diagnostic outbox record together before the Kafka offset is acknowledged. Repeated
-     * calls for the same source coordinates keep the first record and stage no second diagnostic.
+     * Saves poison bytes, their key and a diagnostic outbox record together before the Kafka offset is acknowledged.
+     * Repeated calls for the same source coordinates keep the first record and stage no second diagnostic; coordinates
+     * quarantined again after their resolved row was pruned reuse the earlier diagnostic identity harmlessly.
      *
      * @param topic source topic
      * @param partition source partition
      * @param offset source offset
+     * @param key original Kafka key, kept so the record can be replayed
      * @param raw exact original bytes, or null for an absent Kafka value
      * @param reason failure diagnostic; persistence errors propagate for retry
      */
-    public void quarantine(String topic, int partition, long offset, byte[] raw, String reason) {
+    public void quarantine(String topic, int partition, long offset, String key, byte[] raw, String reason) {
         tx.executeWithoutResult(
                 s -> {
                     int saved =
@@ -106,6 +108,7 @@ public class MessageReceiptService {
                                     topic,
                                     partition,
                                     offset,
+                                    key,
                                     raw == null ? new byte[0] : raw,
                                     reason.substring(0, Math.min(200, reason.length())));
                     if (saved == 1) {
@@ -122,7 +125,7 @@ public class MessageReceiptService {
                                                 "partition", partition,
                                                 "offset", offset,
                                                 "reason", reason));
-                        repository.enqueue(id, "quarantine", id, 1, "messaging.quarantine.v1", body);
+                        repository.enqueueOnce(id, "quarantine", id, 1, "messaging.quarantine.v1", body);
                     }
                 });
     }

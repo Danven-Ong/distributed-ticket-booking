@@ -314,10 +314,11 @@ public class MessagingService {
      * @param topic source topic
      * @param partition source partition
      * @param offset source offset
+     * @param key original Kafka key, kept so the record can be replayed
      * @param raw exact original bytes, or null for an absent Kafka value
      * @param reason failure diagnostic; persistence errors propagate for retry
      */
-    public void quarantine(String topic, int partition, long offset, byte[] raw, String reason) {
-        receipts.quarantine(topic, partition, offset, raw, reason);
+    public void quarantine(String topic, int partition, long offset, String key, byte[] raw, String reason) {
+        receipts.quarantine(topic, partition, offset, key, raw, reason);
     }
 }
