@@ -18,6 +18,12 @@ import java.util.UUID;
  * effect commit in one transaction. Contract validation stays with the service, which runs it before calling here.
  */
 public class MessageReceiptService {
+    /**
+     * Bound while an operator's replay runs. A live delivery skips a record whose original receipt expired so its
+     * partition can continue; a replay refuses it, because skipping would be reported as applied.
+     */
+    static final ScopedValue<Boolean> REPLAYING = ScopedValue.newInstance();
+
     private static final Logger log = LoggerFactory.getLogger(MessageReceiptService.class);
     private final MessagingRepository repository;
     private final TransactionTemplate tx;
@@ -72,6 +78,10 @@ public class MessageReceiptService {
                     if (sequence <= position.sequence()) {
                         if (position.mayHavePrunedReceipt(sequence)
                                 && !repository.receiptExistsAt(source, aggregate, sequence, messageId)) {
+                            if (REPLAYING.isBound()) {
+                                throw new InvalidMessageException(
+                                        "The original receipt has expired: a duplicate cannot be told from a conflict");
+                            }
                             repository.recordExpiredDuplicate(source, aggregate);
                             log.warn(
                                     "Expired-receipt duplicate skipped messageId={} source={} aggregate={} sequence={}",

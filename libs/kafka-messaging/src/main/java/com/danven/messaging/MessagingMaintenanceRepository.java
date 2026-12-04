@@ -180,6 +180,20 @@ public class MessagingMaintenanceRepository {
     }
 
     /**
+     * Keeps a failed request but queues it behind the other requests.
+     *
+     * @param record the record whose replay just failed
+     */
+    public void postponeReplay(QuarantinedRecord record) {
+        db.update(
+                "UPDATE messaging.quarantine SET replay_requested_at=clock_timestamp() WHERE topic=? AND partition_id=?"
+                        + " AND offset_id=? AND replay_requested_at IS NOT NULL AND resolved_at IS NULL",
+                record.topic(),
+                record.partition(),
+                record.offset());
+    }
+
+    /**
      * Clears the request and records why the replay was refused; the row stays unresolved.
      *
      * @param record the claimed record

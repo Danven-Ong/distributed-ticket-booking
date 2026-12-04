@@ -35,7 +35,7 @@ public class QuarantineReplayService {
      * Replays at most one requested record.
      *
      * @return the outcome, or empty when nothing was requested
-     * @throws RuntimeException an infrastructure failure; the request is kept and retried on the next run
+     * @throws RuntimeException an infrastructure failure; the request is kept and retried after the other requests
      */
     public Optional<Outcome> replayNext() {
         MessagingMaintenanceRepository.QuarantinedRecord[] claimed = {null};
@@ -47,7 +47,12 @@ public class QuarantineReplayService {
                             return Optional.<Outcome>empty();
                         }
                         claimed[0] = record.get();
-                        handler(record.get().topic()).replay(record.get().topic(), record.get().key(), record.get().raw());
+                        var handler = handler(record.get().topic());
+                        ScopedValue.where(MessageReceiptService.REPLAYING, true)
+                                .run(
+                                        () ->
+                                                handler.replay(
+                                                        record.get().topic(), record.get().key(), record.get().raw()));
                         repository.markReplayed(record.get());
                         log.info(
                                 "Quarantined record replayed topic={} partition={} offset={}",
@@ -62,6 +67,27 @@ public class QuarantineReplayService {
             return Optional.of(refuse(claimed[0], Outcome.PREDECESSOR_MISSING, "predecessor missing; replay it first"));
         } catch (UnsupportedTopicException unsupported) {
             return Optional.of(refuse(claimed[0], Outcome.INVALID, unsupported.getMessage()));
+        } catch (RuntimeException failure) {
+            postpone(claimed[0], failure);
+            throw failure;
+        }
+    }
+
+    /** Moves a failed request behind the others, so one record that keeps failing cannot block every later replay. */
+    private void postpone(MessagingMaintenanceRepository.QuarantinedRecord record, RuntimeException failure) {
+        if (record == null) {
+            return;
+        }
+        log.warn(
+                "Quarantine replay failed, request kept topic={} partition={} offset={} error={}",
+                record.topic(),
+                record.partition(),
+                record.offset(),
+                failure.getClass().getSimpleName());
+        try {
+            tx.executeWithoutResult(s -> repository.postponeReplay(record));
+        } catch (RuntimeException unavailable) {
+            failure.addSuppressed(unavailable);
         }
     }
 

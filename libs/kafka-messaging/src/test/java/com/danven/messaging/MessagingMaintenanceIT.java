@@ -371,6 +371,52 @@ class MessagingMaintenanceIT {
                 .containsEntry("replay_error", null);
     }
 
+    @Test
+    void replayThatKeepsFailingDoesNotBlockLaterRequests() {
+        UUID aggregate = UUID.randomUUID(), id = UUID.randomUUID();
+        var effects = new AtomicInteger();
+        var replays = replays(effects);
+        quarantined("t.broken", 40, "k", bytes("always fails"), true);
+        quarantined("t.apply", 41, key(aggregate, 1, id), body(id), true);
+
+        assertThatThrownBy(replays::replayNext).isInstanceOf(IllegalStateException.class);
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+        assertThat(effects).hasValue(1);
+        assertThat(db.queryForObject(
+                        "SELECT replay_requested_at IS NOT NULL FROM messaging.quarantine WHERE offset_id=40",
+                        Boolean.class))
+                .as("the failing request is kept, behind the others")
+                .isTrue();
+    }
+
+    @Test
+    void replayOfAConflictWhoseOriginalReceiptExpiredIsRefusedNotReportedAsApplied() {
+        UUID aggregate = UUID.randomUUID(), conflict = UUID.randomUUID();
+        UUID first = apply(aggregate, 1);
+        apply(aggregate, 2);
+        age("receipt", "processed_at", "16 days", first);
+        cleanup.run();
+        var effects = new AtomicInteger();
+        quarantined("t.apply", 50, key(aggregate, 1, conflict), body(conflict), true);
+
+        assertThat(replays(effects).replayNext()).contains(QuarantineReplayService.Outcome.INVALID);
+
+        assertThat(effects).hasValue(0);
+        assertThat(db.queryForObject(
+                        "SELECT resolved_at IS NULL AND replay_error LIKE '%receipt has expired%'"
+                                + " FROM messaging.quarantine WHERE offset_id=50",
+                        Boolean.class))
+                .as("left for an operator, with the reason")
+                .isTrue();
+        assertThat(db.queryForObject(
+                        "SELECT expired_duplicate_count FROM messaging.stream_position WHERE aggregate_id=?",
+                        Long.class,
+                        aggregate))
+                .as("a refused replay leaves no trace on the stream")
+                .isZero();
+    }
+
     /**
      * Replays like a service listener: {@code t.apply} keys carry {@code aggregate:sequence:messageId} for the shared
      * receipt path, {@code t.invalid} still fails validation and {@code t.broken} fails like a database outage.

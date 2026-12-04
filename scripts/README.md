@@ -88,8 +88,9 @@ change nothing without `-Confirm`. It never edits stored bytes, offsets or strea
 2. `-Mode Replay ... -Confirm` applies the stored bytes through the service's own listener
    path and resolves the row `REPLAYED`. It works after Kafka has deleted the original,
    needs no consumer stop, and a blocked successor then drains on its next retry. An
-   already applied record resolves as a duplicate; a missing predecessor or still-invalid
-   bytes are refused with the reason, and the row stays unresolved. Replay oldest first.
+   already applied record resolves as a duplicate; a missing predecessor, still-invalid
+   bytes or an old sequence whose original receipt has expired are refused with the reason,
+   and the row stays unresolved. Replay oldest first.
    Rows quarantined before keys were stored need `-Key <original key>` after `Show`.
 3. Otherwise `-Mode Resolve -Resolution REPROCESSED|DISCARDED -Note "..." -Confirm`.
    `REPROCESSED`: the record was re-read after a partition reset, which still works while
