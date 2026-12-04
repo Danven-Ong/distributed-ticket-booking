@@ -2,10 +2,18 @@
 CREATE SCHEMA messaging;
 CREATE TABLE messaging.receipt (
  message_id UUID PRIMARY KEY, body_hash TEXT NOT NULL,
- processed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+ processed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ producer TEXT, aggregate_id UUID, sequence BIGINT,
+ CHECK ((producer IS NULL) = (aggregate_id IS NULL) AND (producer IS NULL) = (sequence IS NULL))
 );
+-- Upgraded databases keep legacy rows without a stream identity (NOT VALID) but refuse new ones.
+ALTER TABLE messaging.receipt ADD CONSTRAINT receipt_stream_required CHECK (producer IS NOT NULL) NOT VALID;
+CREATE INDEX receipt_prunable ON messaging.receipt(processed_at) WHERE producer IS NOT NULL;
+CREATE INDEX receipt_stream_sequence ON messaging.receipt(producer,aggregate_id,sequence) WHERE producer IS NOT NULL;
 CREATE TABLE messaging.stream_position (
  producer TEXT NOT NULL, aggregate_id UUID NOT NULL, sequence BIGINT NOT NULL DEFAULT 0,
+ receipts_pruned_through BIGINT NOT NULL DEFAULT 0, expired_duplicate_count BIGINT NOT NULL DEFAULT 0,
+ last_expired_duplicate_at TIMESTAMPTZ, legacy_through BIGINT NOT NULL DEFAULT 0,
  PRIMARY KEY(producer,aggregate_id)
 );
 CREATE TABLE messaging.outbox (
@@ -16,6 +24,7 @@ CREATE TABLE messaging.outbox (
  UNIQUE(stream_type,aggregate_id,sequence)
 );
 CREATE INDEX outbox_pending ON messaging.outbox(created_at) WHERE published_at IS NULL;
+CREATE INDEX outbox_published ON messaging.outbox(published_at) WHERE published_at IS NOT NULL;
 CREATE TABLE messaging.outgoing_sequence (
  stream_type TEXT NOT NULL, aggregate_id UUID NOT NULL, sequence BIGINT NOT NULL,
  PRIMARY KEY(stream_type,aggregate_id)
@@ -24,5 +33,10 @@ CREATE TABLE messaging.quarantine (
  topic TEXT NOT NULL, partition_id INTEGER NOT NULL, offset_id BIGINT NOT NULL,
  raw_body BYTEA NOT NULL, reason VARCHAR(200) NOT NULL,
  created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ record_key TEXT, resolved_at TIMESTAMPTZ,
+ resolution VARCHAR(12) CHECK (resolution IN ('REPLAYED','REPROCESSED','DISCARDED')),
+ resolution_note VARCHAR(200), replay_requested_at TIMESTAMPTZ, replay_error VARCHAR(200),
+ CHECK ((resolved_at IS NULL) = (resolution IS NULL)),
+ CHECK (resolved_at IS NULL OR replay_requested_at IS NULL),
  PRIMARY KEY(topic,partition_id,offset_id)
 );

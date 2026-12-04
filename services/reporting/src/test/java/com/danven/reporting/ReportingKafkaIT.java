@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.danven.messaging.QuarantineReplayService;
+
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -49,7 +51,9 @@ import java.util.function.BooleanSupplier;
             "messaging.relay-delay-ms=50",
             "reporting.read-token=test-read-token",
             "reporting.lag-interval-ms=300",
-            "reporting.stale-after=PT3S"
+            "reporting.stale-after=PT3S",
+            // Replay is driven directly by the test, not the 5-second worker.
+            "messaging.replay.initial-delay=PT1H"
         })
 @TestMethodOrder(MethodOrderer.MethodName.class)
 class ReportingKafkaIT {
@@ -86,6 +90,7 @@ class ReportingKafkaIT {
     @Autowired JdbcTemplate db;
     @Autowired OccurrenceReportService reports;
     @Autowired KafkaListenerEndpointRegistry listeners;
+    @Autowired QuarantineReplayService replays;
 
     @MockitoSpyBean(name = "workflowKafkaTemplate")
     KafkaTemplate<String, byte[]> publisher;
@@ -329,6 +334,38 @@ class ReportingKafkaIT {
         }
         await(() -> reports.list().freshness().status().equals("FRESH"));
         assertThat(reports.list().freshness().payment().lagRecords()).isZero();
+    }
+
+    /** Replay goes through the version fence: a quarantined fact applies once, and a stale one is ignored, not undone. */
+    @Test
+    void j_replayedFactsApplyThroughTheVersionFence() throws Exception {
+        UUID checkout = UUID.randomUUID(), occurrence = UUID.randomUUID();
+        long unresolved = reports.list().diagnostics().unresolvedQuarantinedCount();
+        quarantineForReplay(9_000_001L, checkout, TestFacts.checkout(checkout, occurrence, 1, "OPEN"));
+        assertThat(reports.list().diagnostics().unresolvedQuarantinedCount()).isEqualTo(unresolved + 1);
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+        assertThat(version("checkout_projection", "checkout_id", checkout)).isEqualTo(1);
+        assertThat(reports.list().diagnostics().unresolvedQuarantinedCount()).isEqualTo(unresolved);
+
+        var newer = send(CHECKOUT_TOPIC, checkout, TestFacts.checkout(checkout, occurrence, 2, "CONFIRMED"));
+        await(() -> committed(newer) > newer.offset());
+        long stale = counter("booking", "stale_count");
+        quarantineForReplay(9_000_002L, checkout, TestFacts.checkout(checkout, occurrence, 1, "OPEN"));
+
+        assertThat(replays.replayNext()).contains(QuarantineReplayService.Outcome.REPLAYED);
+        assertThat(version("checkout_projection", "checkout_id", checkout)).isEqualTo(2);
+        assertThat(counter("booking", "stale_count")).isEqualTo(stale + 1);
+    }
+
+    void quarantineForReplay(long offset, UUID key, byte[] raw) {
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason,"
+                        + "replay_requested_at) VALUES (?,0,?,?,?,'Unsupported message',clock_timestamp())",
+                CHECKOUT_TOPIC,
+                offset,
+                key.toString(),
+                raw);
     }
 
     RecordMetadata send(String topic, UUID key, byte[] body) throws Exception {

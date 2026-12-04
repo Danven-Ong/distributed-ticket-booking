@@ -42,6 +42,8 @@ class SpringKafkaTransportIT {
     final String topic = "inventory.catalog-results.v1";
     final String group = "booking-catalog-v1";
     final AtomicInteger deliveries = new AtomicInteger();
+    /** Aggregates the handler rejects as invalid, standing in for a consumer defect that a later deploy fixes. */
+    final Set<UUID> defective = java.util.concurrent.ConcurrentHashMap.newKeySet();
     JdbcTemplate db;
     TransactionTemplate tx;
     AnnotationConfigApplicationContext context;
@@ -105,7 +107,11 @@ class SpringKafkaTransportIT {
                                         "messaging.session-timeout-ms",
                                         "6000",
                                         "messaging.heartbeat-interval-ms",
-                                        "1000")));
+                                        "1000",
+                                        "messaging.replay.initial-delay",
+                                        "PT1S",
+                                        "messaging.replay.interval",
+                                        "PT1S")));
         context.registerBean(JdbcTemplate.class, () -> db);
         context.registerBean(TransactionTemplate.class, () -> tx);
         context.registerBean(ObjectMapper.class, () -> json);
@@ -114,6 +120,9 @@ class SpringKafkaTransportIT {
                 () ->
                         message -> {
                             deliveries.incrementAndGet();
+                            if (defective.contains(message.aggregateId())) {
+                                throw new Invalid("Injected consumer defect");
+                            }
                             db.update(
                                     "INSERT INTO transport_effect VALUES (?,1) ON CONFLICT(aggregate_id) DO UPDATE SET"
                                             + " effects=transport_effect.effects+1",
@@ -244,6 +253,118 @@ class SpringKafkaTransportIT {
                                 "SELECT count(*) FROM messaging.outbox WHERE topic='messaging.quarantine.v1'",
                                 Integer.class))
                 .isGreaterThanOrEqualTo(1);
+    }
+
+    /**
+     * The repair gate with an expired original: sequence 1 exists only as a quarantine row left by an older binary, so
+     * no offset reset can reach it. Its successor and an unrelated record behind it stay blocked until Replay applies
+     * the stored bytes through the live listener path.
+     */
+    @Test
+    void replayAppliesAnExpiredQuarantinedOriginalAndUnblocksItsPartition() throws Exception {
+        UUID aggregate = UUID.randomUUID(), unrelated = UUID.randomUUID();
+        var original = message(aggregate, 1);
+        long missing = 1_000_000L + new Random().nextInt(1_000_000);
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason) VALUES"
+                        + " (?,0,?,?,?,'Unsupported message handler')",
+                topic,
+                missing,
+                aggregate.toString(),
+                json.writeValueAsBytes(original));
+        var successor = send(message(aggregate, 2), 0);
+        var behind = send(message(unrelated, 1), 0);
+        Thread.sleep(3000);
+        assertThat(effects(aggregate) + effects(unrelated)).as("the gap blocks the whole partition").isZero();
+        assertThat(committed(0)).isLessThanOrEqualTo(successor.offset());
+
+        requestReplay(missing);
+
+        await(() -> effects(aggregate) == 2 && effects(unrelated) == 1 && committed(0) > behind.offset());
+        assertThat(resolution(missing)).isEqualTo("REPLAYED");
+        assertThat(
+                        db.queryForObject(
+                                "SELECT count(*) FROM messaging.receipt WHERE message_id=?",
+                                Integer.class,
+                                original.messageId()))
+                .as("applied with its original identity")
+                .isEqualTo(1);
+
+        // The same bytes quarantined again elsewhere replay as an exact duplicate: resolved, never reapplied.
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason) VALUES"
+                        + " (?,0,?,?,?,'Unsupported message handler')",
+                topic,
+                missing + 1,
+                aggregate.toString(),
+                json.writeValueAsBytes(original));
+        requestReplay(missing + 1);
+        await(() -> "REPLAYED".equals(resolution(missing + 1)));
+        assertThat(effects(aggregate)).isEqualTo(2);
+    }
+
+    /**
+     * A record quarantined by a consumer defect whose Kafka copy has since been deleted below the log start: the
+     * runbook's offset reset is impossible, and Replay after the fix still drains everything behind it.
+     */
+    @Test
+    void replayRecoversAQuarantinedRecordAfterKafkaDeletedIt() throws Exception {
+        UUID aggregate = UUID.randomUUID(), unrelated = UUID.randomUUID();
+        defective.add(aggregate);
+        var first = send(message(aggregate, 1), 0);
+        await(() -> resolution(first.offset()) == null && quarantined(first.offset()));
+        var successor = send(message(aggregate, 2), 0);
+        var behind = send(message(unrelated, 1), 0);
+        Thread.sleep(3000);
+        assertThat(effects(aggregate) + effects(unrelated)).isZero();
+        try (var admin = Admin.create(Map.of("bootstrap.servers", kafka.getBootstrapServers()))) {
+            var partition = new TopicPartition(topic, 0);
+            admin.deleteRecords(Map.of(partition, RecordsToDelete.beforeOffset(successor.offset())))
+                    .all()
+                    .get(15, TimeUnit.SECONDS);
+            long logStart =
+                    admin.listOffsets(Map.of(partition, OffsetSpec.earliest()))
+                            .partitionResult(partition)
+                            .get(15, TimeUnit.SECONDS)
+                            .offset();
+            assertThat(logStart).as("the quarantined offset is gone from Kafka").isGreaterThan(first.offset());
+        }
+
+        defective.remove(aggregate);
+        requestReplay(first.offset());
+
+        await(() -> effects(aggregate) == 2 && effects(unrelated) == 1 && committed(0) > behind.offset());
+        assertThat(resolution(first.offset())).isEqualTo("REPLAYED");
+    }
+
+    void requestReplay(long offset) {
+        assertThat(
+                        db.update(
+                                "UPDATE messaging.quarantine SET replay_requested_at=clock_timestamp() WHERE topic=? AND"
+                                        + " partition_id=0 AND offset_id=? AND resolved_at IS NULL",
+                                topic,
+                                offset))
+                .isEqualTo(1);
+    }
+
+    boolean quarantined(long offset) {
+        return db.queryForObject(
+                "SELECT count(*) FROM messaging.quarantine WHERE topic=? AND partition_id=0 AND offset_id=?",
+                Integer.class,
+                topic,
+                offset)
+                == 1;
+    }
+
+    /** @return the row's resolution, or null while it is unresolved or absent */
+    String resolution(long offset) {
+        var rows =
+                db.queryForList(
+                        "SELECT resolution FROM messaging.quarantine WHERE topic=? AND partition_id=0 AND offset_id=?",
+                        String.class,
+                        topic,
+                        offset);
+        return rows.isEmpty() ? null : rows.getFirst();
     }
 
     @Test

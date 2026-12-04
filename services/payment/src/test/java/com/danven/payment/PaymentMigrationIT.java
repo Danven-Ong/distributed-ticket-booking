@@ -101,8 +101,8 @@ class PaymentMigrationIT {
             var seed = seed(db);
             var before = snapshot(db);
 
-            assertThat(flyway(source).load().migrate().targetSchemaVersion).isEqualTo("3");
-            flyway(source).load().validate(); // V1 and V2 are unchanged
+            assertThat(flyway(source).target("3").load().migrate().targetSchemaVersion).isEqualTo("3");
+            flyway(source).target("3").load().validate(); // V1 and V2 are unchanged
             assertThat(snapshot(db)).isEqualTo(before);
 
             var json = new tools.jackson.databind.ObjectMapper();
@@ -139,6 +139,51 @@ class PaymentMigrationIT {
             // Live staging continues each stream at version 2.
             assertThat(db.queryForList("SELECT sequence FROM messaging.outgoing_sequence WHERE stream_type='payment-facts'",
                     Long.class)).containsOnly(1L).hasSize(3);
+        }
+    }
+
+    @Test
+    void v4KeepsPopulatedMessagingRowsAndLeavesLegacyReceiptsUnprunable() {
+        try (var postgres = new PostgreSQLContainer("postgres:18.6-alpine")) {
+            postgres.start();
+            var source = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+            var db = new JdbcTemplate(source);
+            flyway(source).target("3").load().migrate();
+            UUID checkout = UUID.randomUUID();
+            db.update("INSERT INTO messaging.receipt(message_id,body_hash,processed_at) VALUES (?,'a',now()-interval '30 days')",
+                    UUID.randomUUID());
+            db.update("INSERT INTO messaging.stream_position(producer,aggregate_id,sequence) VALUES ('booking:checkout',?,4)",
+                    checkout);
+            db.update("INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body,published_at)"
+                    + " VALUES (?,'payment-checkout',?,1,'payment.results.v1','{}',now()-interval '30 days')",
+                    UUID.randomUUID(), checkout);
+            db.update("INSERT INTO messaging.quarantine(topic,partition_id,offset_id,raw_body,reason)"
+                    + " VALUES ('payment.commands.v1',1,3,decode('7b7d','hex'),'Invalid message JSON')");
+            var messaging = List.of(
+                    "SELECT message_id,body_hash,processed_at FROM messaging.receipt",
+                    "SELECT producer,aggregate_id,sequence FROM messaging.stream_position",
+                    "SELECT id,sequence,body,published_at FROM messaging.outbox",
+                    "SELECT topic,partition_id,offset_id,encode(raw_body,'hex') AS raw_hex,reason FROM messaging.quarantine");
+            var before = messaging.stream().map(db::queryForList).toList();
+            var financial = snapshot(db);
+
+            assertThat(flyway(source).target("4").load().migrate().targetSchemaVersion).isEqualTo("4");
+            flyway(source).target("4").load().validate();
+
+            assertThat(messaging.stream().map(db::queryForList).toList()).isEqualTo(before);
+            assertThat(snapshot(db)).isEqualTo(financial);
+            assertThat(db.queryForObject("SELECT count(*) FROM messaging.receipt WHERE producer IS NULL", Long.class))
+                    .isEqualTo(1L);
+            assertThat(db.queryForObject("SELECT receipts_pruned_through FROM messaging.stream_position", Long.class))
+                    .isZero();
+            assertThat(db.queryForObject("SELECT legacy_through FROM messaging.stream_position", Long.class))
+                    .as("sequences applied before the upgrade keep legacy receipts")
+                    .isEqualTo(4L);
+            assertThatThrownBy(() -> db.update("INSERT INTO messaging.receipt(message_id,body_hash) VALUES (?,'h')",
+                            UUID.randomUUID()))
+                    .as("a previous Payment version cannot add receipts without a stream identity")
+                    .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+            assertThat(db.queryForObject("SELECT resolved_at IS NULL FROM messaging.quarantine", Boolean.class)).isTrue();
         }
     }
 

@@ -417,7 +417,8 @@ coordinates from facts.
 The relay keeps per-stream order within one relay, not across instances. A relay that
 pauses past its 30-second lease cannot acknowledge the row, but its send can still
 land after a successor has published newer versions. Workflow consumers skip such
-duplicates by receipt; fact consumers ignore them by version.
+duplicates by receipt, or by the pruned-through watermark once the receipt has expired
+(see retention below); fact consumers ignore them by version.
 
 Reporting (group `reporting-projections-v1`) applies each fact in one transaction
 with a version-fenced upsert: a higher version replaces the row, while an older version
@@ -451,9 +452,35 @@ relay. Fact streams listed in `messaging.deferred-streams` are claimed after wor
 messages.
 
 **Quarantine.** Malformed, unsupported or conflicting messages are stored in
-`messaging.quarantine` with raw bytes and source coordinates. Workflow sequence gaps
+`messaging.quarantine` with raw bytes, key and source coordinates. An operator replays a
+row through the service's own listener path, even after Kafka deleted the original, or
+resolves it with a reason; diagnostics count unresolved rows. Workflow sequence gaps
 block their aggregate rather than advancing; fact gaps never block.
 See [message repair](../scripts/README.md#message-repair).
+
+**Retention.** Each service's maintenance thread deletes expired messaging history in
+bounded batches (every 10 minutes by default):
+
+| Data | Kept | Why |
+| --- | --- | --- |
+| Published outbox rows | 8 days after publication | The relay only waits on unpublished predecessors; published rows are forensics |
+| Receipts | 15 days after processing | Workflow topics keep 7 days and roll segments every 7, so Kafka can redeliver a record for about 14 days |
+| Receipts from before V13/V3/V4 | Forever | They carry no stream, so cleanup cannot account for them; a finite set |
+| Stream positions, outgoing sequences | Forever | They stop an old sequence from applying again; one row per aggregate |
+| Operation and request records | Forever | Re-sent operations converge by operation ID with new message IDs, at any age; financial audit |
+| Fact topics | Forever | A rebuild replays full history; finite retention needs a snapshot/bootstrap first |
+| Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
+
+No receipt window can outlast a relay that paused past its lease and re-sends later.
+When receipts are pruned, the stream's `receipts_pruned_through` advances in the same
+transaction. An old sequence at or below it with no retained receipt is skipped and
+counted (`expired_duplicate_count`) instead of being quarantined. A different message
+at such a sequence is skipped the same way, because its original bytes are gone;
+while the original receipt is retained, a conflict is still quarantined. The upgrade
+records each stream's applied sequence as `legacy_through`: sequences up to it keep
+their pre-upgrade receipts, so a different message there is always quarantined. New
+receipts must carry their stream, which fences out previous service versions (see the
+[upgrade](../scripts/README.md#messaging-retention-upgrade)).
 
 **Saga recovery.** Booking reconciles stalled operations with their original IDs:
 up to 24 status queries, then ACTION_REQUIRED. A missing response or NOT_FOUND never

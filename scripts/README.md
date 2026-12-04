@@ -7,6 +7,7 @@
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
+| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -53,13 +54,52 @@ a quiesced, one-way switch:
 Before step 3, roll back by restarting the old images. After Kafka work exists,
 roll forward only: restoring old snapshots cannot undo provider effects.
 
+## Messaging retention upgrade
+
+Booking V13, Inventory V3 and Payment V4 require every new receipt to carry its stream.
+This is a deliberate fence: a previous version of these services cannot record a
+receipt, so each message it reads rolls back and its partition retries without
+committing the offset. Nothing is lost or quarantined, but that consumer makes no
+progress until it runs the new version.
+
+1. Take database backups. Stop every Booking, Inventory and Payment instance of the
+   previous version; Kafka, the databases and Reporting can keep running.
+2. Start the new release. Flyway applies the migration at startup and records each
+   stream's applied sequence as its `legacy_through` boundary.
+3. Verify that consumer lag drains and a purchase and cancellation succeed.
+
+An instance of the previous version left running stalls safely until it is replaced.
+Application-only rollback to a pre-retention version is unsupported after step 2: it
+cannot consume, so recover by fixing forward on the new version. This is a one-time
+exception; the retention release is the compatibility baseline, and later releases
+keep the previous version working against their migrations. Restoring the pre-upgrade backups with the old
+images is safe only before the new release has processed any message, because it
+discards later receipts and state; after Payment has made provider calls it cannot
+undo them.
+
 ## Message repair
 
-1. Stop the affected consumer, inspect the quarantined message and the owner's state,
-   and fix decoding or handling.
-2. If successors wait on a sequence gap, reset the stopped group's partition to the
-   quarantined offset and resume. Never skip a domain sequence to clear lag.
-3. Preserve message and operation IDs. Changed business intent needs a new operation.
+`messaging-quarantine.ps1 -ComposeProject <p> -Service booking|inventory|payment|reporting`
+works on one service's quarantine. `List` and `Show` are read-only; `Replay` and `Resolve`
+change nothing without `-Confirm`. It never edits stored bytes, offsets or stream positions.
+
+1. `-Mode List`, then `-Mode Show -Topic <t> -Partition <n> -Offset <o>` to read the stored
+   body and any stream waiting on it. Fix decoding or handling and deploy the consumer.
+2. `-Mode Replay ... -Confirm` applies the stored bytes through the service's own listener
+   path and resolves the row `REPLAYED`. It works after Kafka has deleted the original,
+   needs no consumer stop, and a blocked successor then drains on its next retry. An
+   already applied record resolves as a duplicate; a missing predecessor, still-invalid
+   bytes or an old sequence whose original receipt has expired are refused with the reason,
+   and the row stays unresolved. Replay oldest first.
+   Rows quarantined before keys were stored need `-Key <original key>` after `Show`.
+3. Otherwise `-Mode Resolve -Resolution REPROCESSED|DISCARDED -Note "..." -Confirm`.
+   `REPROCESSED`: the record was re-read after a partition reset, which still works while
+   Kafka retains it (and for empty values). `DISCARDED`: no effect is owed. Discarding never
+   advances a stream, so never discard to clear a gap.
+4. Preserve message and operation IDs. Changed business intent needs a new operation.
+
+Replay recovers the quarantined record only. A partition blocked longer than topic retention
+loses its unread successors from Kafka, so repair blocked partitions within 7 days.
 
 An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
 by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`

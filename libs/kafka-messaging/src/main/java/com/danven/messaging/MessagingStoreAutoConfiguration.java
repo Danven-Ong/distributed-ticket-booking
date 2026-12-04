@@ -11,7 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 
 /**
- * Outbox and receipt storage over the service's own {@code messaging} schema. Active even with
+ * Outbox, receipt and maintenance storage over the service's own {@code messaging} schema. Active even with
  * {@code messaging.enabled=false}, so business transactions keep staging messages while Kafka transport is off.
  */
 @AutoConfiguration
@@ -25,6 +25,15 @@ public class MessagingStoreAutoConfiguration {
     public MessagingRepository messagingRepository(JdbcTemplate db, Environment env) {
         return new MessagingRepository(
                 db, List.of(env.getProperty("messaging.deferred-streams", String[].class, new String[0])));
+    }
+
+    /**
+     * @param db service datasource access
+     * @return retention and repair SQL
+     */
+    @Bean
+    public MessagingMaintenanceRepository messagingMaintenanceRepository(JdbcTemplate db) {
+        return new MessagingMaintenanceRepository(db);
     }
 
     /**

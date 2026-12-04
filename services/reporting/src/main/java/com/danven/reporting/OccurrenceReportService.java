@@ -48,7 +48,7 @@ public class OccurrenceReportService {
                     return new ReportList(
                             sources.getFirst().now(),
                             freshness(sources, staleAfter),
-                            new Diagnostics(reports.quarantined()),
+                            reports.diagnostics(),
                             reports.occurrences(),
                             reports.unattributed());
                 });
@@ -67,7 +67,7 @@ public class OccurrenceReportService {
                     return new OccurrenceReport(
                             sources.getFirst().now(),
                             freshness(sources, staleAfter),
-                            new Diagnostics(reports.quarantined()),
+                            reports.diagnostics(),
                             totals.isEmpty() ? null : totals.getFirst());
                 });
     }

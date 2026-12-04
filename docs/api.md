@@ -127,7 +127,8 @@ attempt. `unattributed` holds payments whose checkout fact has not arrived yet.
 for over 30 s) or `FRESH`. Each source reports `lastAppliedAt`, `lastProcessedAt`,
 `lagRecords`, `lagSampledAt`, `caughtUpAt` and `lagSeconds`. FRESH means everything
 published to Kafka has been consumed; it does not see facts still in a producer's outbox,
-and `diagnostics.quarantinedCount` records facts left out. FRESH describes the data, not
+and `diagnostics.unresolvedQuarantinedCount` counts facts left out that no operator has
+resolved (`quarantinedCount` also includes resolved ones). FRESH describes the data, not
 the projector: a stopped listener on a quiet system stays FRESH until the next fact
 arrives, then turns STALE.
 

@@ -163,11 +163,14 @@ class MessagingRepositoryIT {
 
     @Test
     void quarantineKeepsFirstRecordAndStagesOneDiagnostic() {
-        receipts.quarantine("inventory.results.v1", 2, 40, null, "x".repeat(300));
-        receipts.quarantine("inventory.results.v1", 2, 40, bytes("retry"), "second reason");
+        receipts.quarantine("inventory.results.v1", 2, 40, "key-1", null, "x".repeat(300));
+        receipts.quarantine("inventory.results.v1", 2, 40, "key-2", bytes("retry"), "second reason");
 
         assertThat(db.queryForObject("SELECT octet_length(raw_body) FROM messaging.quarantine", Integer.class))
                 .isZero();
+        assertThat(db.queryForObject("SELECT record_key FROM messaging.quarantine", String.class))
+                .as("the key is kept so the record can be replayed")
+                .isEqualTo("key-1");
         assertThat(db.queryForObject("SELECT length(reason) FROM messaging.quarantine", Integer.class))
                 .isEqualTo(200);
         var diagnostic = outbox.claim();
@@ -175,6 +178,7 @@ class MessagingRepositoryIT {
         assertThat(diagnostic.body()).contains("\"offset\":40").contains("MessageQuarantined");
         assertThat(outbox.claim()).isNull();
         assertThat(outbox.diagnostics().get("quarantine_count")).isEqualTo(1L);
+        assertThat(outbox.diagnostics().get("unresolved_quarantine_count")).isEqualTo(1L);
     }
 
     /**

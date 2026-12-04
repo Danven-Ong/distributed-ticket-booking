@@ -1,5 +1,7 @@
 package com.danven.ticketbooking.messaging;
 
+import com.danven.messaging.QuarantineReplayHandler;
+
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -8,11 +10,12 @@ import org.springframework.stereotype.Component;
 
 /**
  * Consumes {@code payment.results.v1} in its own consumer group, so Payment results never share offsets or a retry
- * pause with Inventory topics. Returning permits Spring to commit the offset after the database commit.
+ * pause with Inventory topics. Returning permits Spring to commit the offset after the database commit. A quarantined
+ * result is replayed through the same path.
  */
 @Component
 @ConditionalOnProperty(name = "messaging.enabled", havingValue = "true")
-public class KafkaPaymentResultListener {
+public class KafkaPaymentResultListener implements QuarantineReplayHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaPaymentResultListener.class);
     private final MessagingService messages;
     private final PaymentResultHandler handler;
@@ -36,26 +39,15 @@ public class KafkaPaymentResultListener {
             topics = PaymentMessageContracts.RESULT_TOPIC)
     public void receive(ConsumerRecord<String, byte[]> record) {
         try {
-            messages.receivePayment(
-                    record.value(),
-                    record.key(),
-                    record.topic(),
-                    message -> {
-                        try (var operation = MDC.putCloseable("operationId", message.operationId().toString());
-                                var correlation =
-                                        MDC.putCloseable("correlationId", message.correlationId().toString())) {
-                            handler.apply(message);
-                            log.info(
-                                    "Payment result applied type={} messageId={} operationId={} checkout={}",
-                                    message.type(),
-                                    message.messageId(),
-                                    message.operationId(),
-                                    message.aggregateId());
-                        }
-                    });
+            process(record.topic(), record.key(), record.value());
         } catch (com.danven.messaging.InvalidMessageException invalid) {
             messages.quarantine(
-                    record.topic(), record.partition(), record.offset(), record.value(), invalid.getMessage());
+                    record.topic(),
+                    record.partition(),
+                    record.offset(),
+                    record.key(),
+                    record.value(),
+                    invalid.getMessage());
             log.warn(
                     "Kafka record quarantined topic={} partition={} offset={} reason={}",
                     record.topic(),
@@ -63,5 +55,34 @@ public class KafkaPaymentResultListener {
                     record.offset(),
                     invalid.getMessage());
         }
+    }
+
+    @Override
+    public boolean supports(String topic) {
+        return PaymentMessageContracts.RESULT_TOPIC.equals(topic);
+    }
+
+    @Override
+    public void replay(String topic, String key, byte[] raw) {
+        process(topic, key, raw);
+    }
+
+    private void process(String topic, String key, byte[] raw) {
+        messages.receivePayment(
+                raw,
+                key,
+                topic,
+                message -> {
+                    try (var operation = MDC.putCloseable("operationId", message.operationId().toString());
+                            var correlation = MDC.putCloseable("correlationId", message.correlationId().toString())) {
+                        handler.apply(message);
+                        log.info(
+                                "Payment result applied type={} messageId={} operationId={} checkout={}",
+                                message.type(),
+                                message.messageId(),
+                                message.operationId(),
+                                message.aggregateId());
+                    }
+                });
     }
 }
