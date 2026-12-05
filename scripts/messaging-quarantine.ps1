@@ -1,10 +1,11 @@
-# Operator view and repair of one service's quarantined Kafka records. List and Show are read-only. Replay asks the
-# service to apply the stored bytes through its own listener path; Resolve records an operator decision. Neither changes
-# raw bytes, offsets or stream positions, and without -Confirm every mode is read-only.
+# Operator view and repair of one service's quarantined and parked Kafka records. List, Show and Parked are read-only.
+# Replay asks the service to apply the stored bytes through its own listener path; Resolve records an operator decision;
+# DiscardParked closes a parked stream's waiting messages after the aggregate is settled by hand. None changes raw bytes, offsets or
+# stream positions, and without -Confirm every mode is read-only.
 param(
     [Parameter(Mandatory)][string]$ComposeProject,
     [Parameter(Mandatory)][ValidateSet('booking', 'inventory', 'payment', 'reporting')][string]$Service,
-    [Parameter(Mandatory)][ValidateSet('List', 'Show', 'Replay', 'Resolve')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('List', 'Show', 'Replay', 'Resolve', 'Parked', 'DiscardParked')][string]$Mode,
     [string]$Topic,
     [int]$Partition = -1,
     [long]$Offset = -1,
@@ -12,6 +13,9 @@ param(
     [string]$Note,
     # Only for a row quarantined before keys were stored, after Show confirmed the body.
     [string]$Key,
+    # DiscardParked: the parked stream, as Parked lists it.
+    [string]$Source,
+    [string]$Aggregate,
     [switch]$Confirm,
     [int]$TimeoutSeconds = 60
 )
@@ -45,6 +49,7 @@ $check = Invoke-Sql "SELECT current_database()||':'||(to_regclass('messaging.qua
 if ($check -ne "$($target.db):true") { throw "$($target.service) is not a $Service messaging database" }
 Write-Output "Target: project $ComposeProject, $Service database $($container.Substring(0, 12))"
 $hasStreams = (Invoke-Sql "SELECT to_regclass('messaging.stream_position') IS NOT NULL") -eq 't'
+$hasParking = (Invoke-Sql "SELECT to_regclass('messaging.parked_message') IS NOT NULL") -eq 't'
 
 if ($Mode -eq 'List') {
     Invoke-Sql -Table @"
@@ -59,6 +64,43 @@ FROM messaging.quarantine WHERE resolved_at IS NULL ORDER BY created_at,topic,pa
         $expired = Invoke-Sql "SELECT COALESCE(sum(expired_duplicate_count),0)||' across '||count(*) FILTER (WHERE expired_duplicate_count>0)||' stream(s)' FROM messaging.stream_position"
         Write-Output "Expired-receipt duplicates skipped: $expired"
     }
+    if ($hasParking) {
+        $parked = Invoke-Sql "SELECT count(*)||' message(s) in '||count(DISTINCT (producer,aggregate_id))||' stream(s)' FROM messaging.parked_message WHERE state='PARKED'"
+        Write-Output "Parked behind a missing predecessor: $parked (see -Mode Parked)"
+    }
+    return
+}
+
+if ($Mode -in 'Parked', 'DiscardParked' -and -not $hasParking) { throw "$Service does not park messages" }
+
+if ($Mode -eq 'Parked') {
+    # A stream waits for the sequence after its applied position; replay or deliver that one and the rest drain in order.
+    Invoke-Sql -Table @"
+SELECT p.producer AS source,p.aggregate_id AS aggregate,s.sequence AS applied,s.sequence+1 AS waiting_for,
+  count(*) AS parked,min(p.sequence) AS lowest,max(p.sequence) AS highest,
+  date_trunc('second',clock_timestamp()-min(p.parked_at)) AS oldest_age,max(p.last_error) AS last_error
+FROM messaging.parked_message p
+JOIN messaging.stream_position s ON s.producer=p.producer AND s.aggregate_id=p.aggregate_id
+WHERE p.state='PARKED' GROUP BY p.producer,p.aggregate_id,s.sequence ORDER BY min(p.parked_at);
+"@
+    return
+}
+
+if ($Mode -eq 'DiscardParked') {
+    if (-not $Source -or $Source -notmatch '^[A-Za-z0-9._:-]{1,200}$' -or $Aggregate -notmatch '^[0-9a-fA-F-]{36}$') {
+        throw 'DiscardParked needs -Source and -Aggregate of one parked stream, as Parked lists them'
+    }
+    if (-not $Note -or $Note.Length -gt 200) { throw 'DiscardParked needs a -Note of 1-200 characters naming the runbook used' }
+    $stream = @{ source = $Source; aggregate = $Aggregate; note = $Note }
+    $waiting = Invoke-Sql "SELECT count(*) FROM messaging.parked_message WHERE producer=:'source' AND aggregate_id=:'aggregate'::uuid AND state='PARKED'" $stream
+    if ($waiting -eq '0') { throw "No parked messages for $Source $Aggregate" }
+    Write-Output "DISCARDED never advances the stream: messages arriving later for it keep parking."
+    if (-not $Confirm) {
+        Write-Output "Dry run: would discard $waiting parked message(s) of $Source $Aggregate in $Service. Pass -Confirm."
+        return
+    }
+    $updated = Invoke-Sql "WITH r AS (UPDATE messaging.parked_message SET state='DISCARDED',resolved_at=clock_timestamp(),resolution_note=:'note' WHERE producer=:'source' AND aggregate_id=:'aggregate'::uuid AND state='PARKED' RETURNING 1) SELECT count(*) FROM r" $stream
+    Write-Output "Discarded $updated parked message(s) of $Source $Aggregate in $Service"
     return
 }
 
@@ -116,7 +158,7 @@ if (-not $Resolution) { throw 'Resolve needs -Resolution REPROCESSED or DISCARDE
 if (-not $Note -or $Note.Length -gt 200) { throw 'Resolve needs a -Note of 1-200 characters explaining the decision' }
 if ($Resolution -eq 'DISCARDED') {
     Show-Stream
-    Write-Output 'DISCARDED never advances a stream: a successor waiting on this sequence stays blocked.'
+    Write-Output 'DISCARDED never advances a stream: successors waiting on this sequence stay parked.'
 }
 if (-not $Confirm) {
     Write-Output "Dry run: would resolve $Topic/$Partition/$Offset in $Service as $Resolution. Pass -Confirm."

@@ -17,7 +17,7 @@ public class QuarantineReplayService {
     private static final Logger log = LoggerFactory.getLogger(QuarantineReplayService.class);
     private final MessagingMaintenanceRepository repository;
     private final TransactionTemplate tx;
-    private final List<QuarantineReplayHandler> handlers;
+    private final ReplayHandlers handlers;
 
     /**
      * @param repository quarantine claim and resolution SQL
@@ -28,7 +28,7 @@ public class QuarantineReplayService {
             MessagingMaintenanceRepository repository, TransactionTemplate tx, List<QuarantineReplayHandler> handlers) {
         this.repository = repository;
         this.tx = tx;
-        this.handlers = List.copyOf(handlers);
+        this.handlers = new ReplayHandlers(handlers);
     }
 
     /**
@@ -47,7 +47,7 @@ public class QuarantineReplayService {
                             return Optional.<Outcome>empty();
                         }
                         claimed[0] = record.get();
-                        var handler = handler(record.get().topic());
+                        var handler = handlers.forTopic(record.get().topic());
                         ScopedValue.where(MessageReceiptService.REPLAYING, true)
                                 .run(
                                         () ->
@@ -65,7 +65,7 @@ public class QuarantineReplayService {
             return Optional.of(refuse(claimed[0], Outcome.INVALID, invalid.getMessage()));
         } catch (SequenceGapException gap) {
             return Optional.of(refuse(claimed[0], Outcome.PREDECESSOR_MISSING, "predecessor missing; replay it first"));
-        } catch (UnsupportedTopicException unsupported) {
+        } catch (ReplayHandlers.UnsupportedTopicException unsupported) {
             return Optional.of(refuse(claimed[0], Outcome.INVALID, unsupported.getMessage()));
         } catch (RuntimeException failure) {
             postpone(claimed[0], failure);
@@ -91,14 +91,6 @@ public class QuarantineReplayService {
         }
     }
 
-    private QuarantineReplayHandler handler(String topic) {
-        var matches = handlers.stream().filter(h -> h.supports(topic)).toList();
-        if (matches.size() != 1) {
-            throw new UnsupportedTopicException("No single replay handler for topic " + topic);
-        }
-        return matches.getFirst();
-    }
-
     private Outcome refuse(MessagingMaintenanceRepository.QuarantinedRecord record, Outcome outcome, String reason) {
         tx.executeWithoutResult(s -> repository.recordReplayError(record, reason));
         log.warn(
@@ -118,11 +110,5 @@ public class QuarantineReplayService {
         INVALID,
         /** Its predecessor is not applied yet; unresolved with {@code replay_error}. */
         PREDECESSOR_MISSING
-    }
-
-    private static final class UnsupportedTopicException extends RuntimeException {
-        UnsupportedTopicException(String message) {
-            super(message);
-        }
     }
 }

@@ -93,25 +93,21 @@ class SpringKafkaTransportIT {
                 .addFirst(
                         new MapPropertySource(
                                 "transport-test",
-                                Map.of(
-                                        "messaging.enabled",
-                                        "true",
-                                        "messaging.bootstrap",
-                                        kafka.getBootstrapServers(),
-                                        "messaging.security-protocol",
-                                        "PLAINTEXT",
-                                        "messaging.group",
-                                        group,
-                                        "messaging.input-topic",
-                                        topic,
-                                        "messaging.session-timeout-ms",
-                                        "6000",
-                                        "messaging.heartbeat-interval-ms",
-                                        "1000",
-                                        "messaging.replay.initial-delay",
-                                        "PT1S",
-                                        "messaging.replay.interval",
-                                        "PT1S")));
+                                Map.ofEntries(
+                                        Map.entry("messaging.enabled", "true"),
+                                        Map.entry("messaging.bootstrap", kafka.getBootstrapServers()),
+                                        Map.entry("messaging.security-protocol", "PLAINTEXT"),
+                                        Map.entry("messaging.group", group),
+                                        Map.entry("messaging.input-topic", topic),
+                                        Map.entry("messaging.session-timeout-ms", "6000"),
+                                        Map.entry("messaging.heartbeat-interval-ms", "1000"),
+                                        Map.entry("messaging.replay.initial-delay", "PT1S"),
+                                        Map.entry("messaging.replay.interval", "PT1S"),
+                                        // Longer than the 3 s the blocking assertions below wait, so they still see
+                                        // the partition held; the parking test waits past it.
+                                        Map.entry("messaging.parking.gap-grace", "PT8S"),
+                                        Map.entry("messaging.parking.initial-delay", "PT1S"),
+                                        Map.entry("messaging.parking.drain-interval", "PT1S"))));
         context.registerBean(JdbcTemplate.class, () -> db);
         context.registerBean(TransactionTemplate.class, () -> tx);
         context.registerBean(ObjectMapper.class, () -> json);
@@ -335,6 +331,51 @@ class SpringKafkaTransportIT {
 
         await(() -> effects(aggregate) == 2 && effects(unrelated) == 1 && committed(0) > behind.offset());
         assertThat(resolution(first.offset())).isEqualTo("REPLAYED");
+    }
+
+    /**
+     * Per-stream parking (M4.4 stage 4): a quarantined original no longer holds its partition. Once the gap outlives its
+     * grace, the successors park and the unrelated record behind them applies; replaying the original then drains the
+     * parked successors in sequence order, and nothing is skipped.
+     */
+    @Test
+    void parkedStreamLetsUnrelatedTrafficPassAndReplayDrainsItInOrder() throws Exception {
+        UUID aggregate = UUID.randomUUID(), unrelated = UUID.randomUUID();
+        var original = message(aggregate, 1);
+        long missing = 2_000_000L + new Random().nextInt(1_000_000);
+        db.update(
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason) VALUES"
+                        + " (?,0,?,?,?,'Unsupported message handler')",
+                topic,
+                missing,
+                aggregate.toString(),
+                json.writeValueAsBytes(original));
+        send(message(aggregate, 2), 0);
+        send(message(aggregate, 3), 0);
+        var behind = send(message(unrelated, 1), 0);
+
+        await(() -> effects(unrelated) == 1 && committed(0) > behind.offset());
+        assertThat(effects(aggregate)).as("the blocked stream waits").isZero();
+        assertThat(parked(aggregate, "PARKED")).isEqualTo(2);
+
+        requestReplay(missing);
+
+        await(() -> effects(aggregate) == 3 && parked(aggregate, "APPLIED") == 2);
+        assertThat(resolution(missing)).isEqualTo("REPLAYED");
+        assertThat(
+                        db.queryForObject(
+                                "SELECT sequence FROM messaging.stream_position WHERE aggregate_id=?",
+                                Long.class,
+                                aggregate))
+                .isEqualTo(3);
+    }
+
+    int parked(UUID aggregate, String state) {
+        return db.queryForObject(
+                "SELECT count(*) FROM messaging.parked_message WHERE aggregate_id=? AND state=?",
+                Integer.class,
+                aggregate,
+                state);
     }
 
     void requestReplay(long offset) {

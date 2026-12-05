@@ -1,5 +1,6 @@
 package com.danven.inventory.messaging;
 
+import com.danven.messaging.MessageDeliveryService;
 import com.danven.messaging.QuarantineReplayHandler;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -25,17 +26,21 @@ public class KafkaMessageListener implements QuarantineReplayHandler {
     private final MessagingService messages;
     private final List<MessageHandler> handlers;
     private final Set<String> topics;
+    private final MessageDeliveryService delivery;
 
     /**
      * @param messages service-owned transactions
      * @param handlers service-owned domain workflows
      * @param topics comma-separated topics this listener consumes
+     * @param delivery shared process, park or quarantine decision
      */
     public KafkaMessageListener(
             MessagingService messages,
             List<MessageHandler> handlers,
-            @Value("${messaging.input-topic}") String topics) {
+            @Value("${messaging.input-topic}") String topics,
+            MessageDeliveryService delivery) {
         this.messages = messages;
+        this.delivery = delivery;
         this.handlers = handlers;
         this.topics = Arrays.stream(topics.split(",")).map(String::trim).collect(Collectors.toUnmodifiableSet());
     }
@@ -49,23 +54,7 @@ public class KafkaMessageListener implements QuarantineReplayHandler {
             groupId = "${messaging.group}",
             topics = "#{'${messaging.input-topic}'.split(',')}")
     public void receive(ConsumerRecord<String, byte[]> record) {
-        try {
-            process(record.topic(), record.key(), record.value());
-        } catch (com.danven.messaging.InvalidMessageException invalid) {
-            messages.quarantine(
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    record.key(),
-                    record.value(),
-                    invalid.getMessage());
-            log.warn(
-                    "Kafka record quarantined topic={} partition={} offset={} reason={}",
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    invalid.getMessage());
-        }
+        delivery.deliver(record, () -> process(record.topic(), record.key(), record.value()));
     }
 
     @Override

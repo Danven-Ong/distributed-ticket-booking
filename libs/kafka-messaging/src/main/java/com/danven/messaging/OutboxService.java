@@ -1,5 +1,7 @@
 package com.danven.messaging;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.Map;
@@ -46,6 +48,20 @@ public class OutboxService implements OutboxStore {
      */
     public void enqueue(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
         repository.enqueue(id, stream, aggregate, sequence, topic, body);
+        if (CrashPoints.armed() && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void beforeCommit(boolean readOnly) {
+                            CrashPoints.reach("outbox.before-commit", topic, id);
+                        }
+
+                        @Override
+                        public void afterCommit() {
+                            CrashPoints.reach("outbox.after-commit", topic, id);
+                        }
+                    });
+        }
     }
 
     /**

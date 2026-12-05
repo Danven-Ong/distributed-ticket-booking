@@ -454,9 +454,33 @@ messages.
 **Quarantine.** Malformed, unsupported or conflicting messages are stored in
 `messaging.quarantine` with raw bytes, key and source coordinates. An operator replays a
 row through the service's own listener path, even after Kafka deleted the original, or
-resolves it with a reason; diagnostics count unresolved rows. Workflow sequence gaps
-block their aggregate rather than advancing; fact gaps never block.
+resolves it with a reason; diagnostics count unresolved rows. Fact gaps never block.
 See [message repair](../scripts/README.md#message-repair).
+
+**Per-stream parking.** Workflow messages apply strictly in sequence per stream (one
+producer, one aggregate). A message whose predecessor is missing first retries at its
+offset. Once the gap has lasted 30 seconds (`MESSAGING_PARKING_GAP_GRACE`), the record is
+copied to `messaging.parked_message` and its offset advances, so unrelated aggregates on
+the same partition keep flowing; later messages of that stream park behind it. When the
+predecessor is applied, live or by quarantine replay, a maintenance worker applies the
+parked messages in sequence order through the same receipt-and-effect path. No sequence
+is skipped. A parked message holds no receipt until it is applied; one that fails
+validation on its turn moves to quarantine and its stream keeps waiting. Errors that are
+not gaps (a database outage, an unexpected exception) still retry at the offset.
+
+**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`);
+`ConsumerPositionGuard` decides on every assignment, ahead of Spring's own handling,
+using `messaging.consumer_start`. A partition with neither a committed offset nor a
+start record is new: the guard commits the log start, then records it. A committed
+offset with no record (consumed before the guard existed) is adopted. A partition the
+group has consumed whose saved position is gone, or whose position is below the log start
+because Kafka deleted unread records, is refused: paused where it is, logged at ERROR and
+reported DOWN by the `messagingListener` health indicator, while the other partitions
+keep flowing. Nothing is skipped silently; an operator acknowledges the loss with
+[`messaging-offsets.ps1`](../scripts/README.md#consumer-positions). The indicator is not
+part of readiness, so a refused partition never takes a service out of rotation. The
+broker keeps committed offsets for 30 days (`offsets.retention.minutes`), longer than any
+record lives, so a stopped service's position outlasts its unread records.
 
 **Retention.** Each service's maintenance thread deletes expired messaging history in
 bounded batches (every 10 minutes by default):
@@ -470,6 +494,9 @@ bounded batches (every 10 minutes by default):
 | Operation and request records | Forever | Re-sent operations converge by operation ID with new message IDs, at any age; financial audit |
 | Fact topics | Forever | A rebuild replays full history; finite retention needs a snapshot/bootstrap first |
 | Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
+| Applied or discarded parked rows | 30 days after resolution | Waiting rows are never deleted; they are the only copy once Kafka expires the record |
+| Consumer start records | Forever | One row per group and partition; they tell a new partition from one whose position was lost |
+| Committed consumer offsets (broker) | 30 days without a commit | Longer than any record lives, so an idle group's position never expires before its unread data |
 
 No receipt window can outlast a relay that paused past its lease and re-sends later.
 When receipts are pruned, the stream's `receipts_pruned_through` advances in the same
@@ -496,7 +523,41 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 
 JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
 covering races, duplicates, outages, restarts and migrations. Each service owns its
-focused tests; cross-service scenarios still live in Booking's integration tests and
-are planned to move to a separate `system-tests` module.
-[CI](../.github/workflows/ci.yml) adds container smokes, Kafka ACL checks and
-dependency/image scans. See [verification](../README.md#verification).
+focused tests; older cross-service scenarios still live in Booking's integration tests.
+[CI](../.github/workflows/ci.yml) adds the fast system tests, container smokes, Kafka ACL
+checks and dependency/image scans. See [verification](../README.md#verification).
+
+**System tests.** [`system-tests`](../system-tests) treats the services as black boxes:
+it starts the five built jars as processes against one PostgreSQL and one Kafka
+container, drives them over HTTP and checks them against each service's own database.
+`-Psystem-tests` runs the fast suite (about 5 minutes, in CI): a crash at each of four
+messaging crash points, quarantine replay draining a parked stream, a consumer refusing
+a partition whose unread records were deleted, and a Reporting outage. Crash points
+(`messaging.crash-point`) and the test defect (`messaging.reject-key`) are inert unless
+set; no deployment sets them.
+
+**Acceptance.** `-Pacceptance` runs the timed scenarios, each on a fresh stack, and writes
+per-second samples to `.cache/acceptance/`. Measured on a single broker on a 16 GB
+laptop, service heaps 256 MB, three runs each (worst of three shown):
+
+| Scenario | Target | Measured (worst of three) |
+| --- | --- | --- |
+| A1 crash at each of four messaging points, holds and payments | Converges, no duplicates | All 8 converged within 2.6 s of restart; a relay crash puts the message on Kafka twice (resent after its 30 s lease), applied once |
+| A2 Kafka paused 60 s under 1 checkout/s | Drained within 30 s of unpause; admitted checkouts terminal within 120 s | Drained 25.1 s after unpause; all 45 admitted checkouts confirmed by 24.0 s; 35 holds requested early rejected `COMMAND_TOO_OLD` |
+| A3a Payment stopped 60 s, 10 checkouts in flight | Pending, no refund; terminal within 60 s of restart | All pending, no refunds; all confirmed 6.6 s after restart |
+| A3b Inventory stopped 60 s, holds and 5 finalizations in flight | Expired holds rejected, never stale; finalizations complete | Finalizations held `FINALIZATION_PENDING`, confirmed 3.0 s after restart; early holds rejected, late holds allocated on fresh time |
+| A3c Reporting stopped during 30 checkouts | Checkouts unaffected; caught up within 30 s | All confirmed (p95 2.5 s); reconciled 1.2 s after restart |
+| A4 120 checkouts in 20 s, 20 cancelled, 3 already reconciling | All terminal within 120 s of the last submission | All terminal by 55.0 s; p50 43.2 s, p95 52.8 s; Booking outbox peak 352 (oldest 50.2 s); drained 0.6 s after |
+| A6 Reporting after A4, then offline rebuild | Equal to Booking and Payment before and after | Exact (103 confirmed, 20 cancelled, captured and refunded amounts); FRESH 5.0 s after the rebuild restart |
+| A5 quarantined command, parked successors, replay (fast suite) | Unrelated traffic within grace + 10 s; replay drains in order | Unrelated checkout applied in 29 ms; replay drained the parked successors in sequence |
+| A7 records deleted unread (fast suite) | Partition refused, health DOWN, others flow; reset resumes | As targeted; the lost checkout stays pending (see below) |
+
+No run found a duplicate allocation, charge, refund or receipt.
+
+Inventory refuses a hold command older than 28 seconds, so outages longer than that
+reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.
+Booking's relay is the slowest publisher (14-17 records/s on this machine), so under a
+burst its outbox, not Kafka or the consumers, sets latency. A workflow message Kafka
+deletes unread leaves its aggregate's later messages parked; no tool yet advances a
+stream past a lost sequence, so such an aggregate is settled by hand
+([consumer positions](../scripts/README.md#consumer-positions)).

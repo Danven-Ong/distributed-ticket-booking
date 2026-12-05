@@ -15,7 +15,10 @@ and a provider simulator run independently with their own databases.
 - Kafka Catalog publication, asynchronous holds and allocation decisions, with
   frozen snapshots, readiness, durable outboxes, deduplication and quarantine;
   bounded retention of sent messages and receipts without weakening deduplication, and
-  operator replay of quarantined messages through the live path, even after Kafka expiry.
+  operator replay of quarantined messages through the live path, even after Kafka expiry;
+  per-stream parking, so one blocked aggregate never stalls unrelated work on its partition;
+  consumers never pick a start position themselves, so lost or deleted positions are refused
+  and reported instead of silently skipped.
 - Independent Reporting projections: Booking and Payment facts applied by version,
   so duplicates and late older versions never overwrite newer state; a token-protected
   occurrence report with per-source freshness and an offline rebuild from Kafka.
@@ -83,8 +86,11 @@ Stop with `docker compose --profile app down`; stored data is preserved.
 With JDK 25, Node.js 24, PowerShell 7, `JAVA_HOME` set and Docker running, run `.\mvnw.cmd clean verify`
 (Linux/macOS: `./mvnw clean verify`). Tests use disposable databases and real
 PostgreSQL/Kafka, exercising races, retries, restarts, migrations and independent
-service processes. Compose data is preserved.
-[CI](.github/workflows/ci.yml) also runs container smoke and Kafka ACL checks.
+service processes. Compose data is preserved. After it,
+`.\mvnw.cmd -Psystem-tests -pl system-tests verify` runs the black-box system tests
+(about 5 minutes) and `-Pacceptance` the timed failure scenarios (about 16 minutes);
+see [testing](docs/SYSTEM_DESIGN.md#testing).
+[CI](.github/workflows/ci.yml) also runs the system tests, container smoke and Kafka ACL checks.
 
 ## Documentation
 

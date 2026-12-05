@@ -187,6 +187,37 @@ class PaymentMigrationIT {
         }
     }
 
+    @Test
+    void v5AddsAnEmptyParkingTableAndKeepsPopulatedMessagingRows() {
+        try (var postgres = new PostgreSQLContainer("postgres:18.6-alpine")) {
+            postgres.start();
+            var source = new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+            var db = new JdbcTemplate(source);
+            flyway(source).target("4").load().migrate();
+            UUID checkout = UUID.randomUUID();
+            db.update("INSERT INTO messaging.receipt(message_id,body_hash,producer,aggregate_id,sequence)"
+                    + " VALUES (?,'a','booking:payment-checkout',?,1)", UUID.randomUUID(), checkout);
+            db.update("INSERT INTO messaging.stream_position(producer,aggregate_id,sequence)"
+                    + " VALUES ('booking:payment-checkout',?,1)", checkout);
+            db.update("INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason)"
+                    + " VALUES ('payment.commands.v1',1,3,?,decode('7b7d','hex'),'Invalid message JSON')",
+                    checkout.toString());
+            var messaging = List.of(
+                    "SELECT * FROM messaging.receipt",
+                    "SELECT * FROM messaging.stream_position",
+                    "SELECT topic,partition_id,offset_id,record_key,encode(raw_body,'hex') AS raw_hex FROM messaging.quarantine");
+            var before = messaging.stream().map(db::queryForList).toList();
+            var financial = snapshot(db);
+
+            assertThat(flyway(source).target("5").load().migrate().targetSchemaVersion).isEqualTo("5");
+            flyway(source).target("5").load().validate();
+
+            assertThat(messaging.stream().map(db::queryForList).toList()).isEqualTo(before);
+            assertThat(snapshot(db)).isEqualTo(financial);
+            assertThat(db.queryForObject("SELECT count(*) FROM messaging.parked_message", Long.class)).isZero();
+        }
+    }
+
     private static org.flywaydb.core.api.configuration.FluentConfiguration flyway(
             javax.sql.DataSource source) {
         return Flyway.configure()

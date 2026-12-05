@@ -1,7 +1,6 @@
 package com.danven.reporting.messaging;
 
-import com.danven.messaging.InvalidMessageException;
-import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.MessageDeliveryService;
 import com.danven.messaging.QuarantineReplayHandler;
 import com.danven.reporting.ProjectionService;
 
@@ -20,17 +19,17 @@ public class KafkaFactListener implements QuarantineReplayHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaFactListener.class);
     private final FactMessageReader reader;
     private final ProjectionService projections;
-    private final MessageReceiptService quarantine;
+    private final MessageDeliveryService delivery;
 
     /**
      * @param reader v1 contract validation
      * @param projections version-fenced apply
-     * @param quarantine shared quarantine storage and diagnostic outbox
+     * @param delivery shared process or quarantine decision (facts are version-fenced, so they never park)
      */
-    public KafkaFactListener(FactMessageReader reader, ProjectionService projections, MessageReceiptService quarantine) {
+    public KafkaFactListener(FactMessageReader reader, ProjectionService projections, MessageDeliveryService delivery) {
         this.reader = reader;
         this.projections = projections;
-        this.quarantine = quarantine;
+        this.delivery = delivery;
     }
 
     /**
@@ -43,23 +42,7 @@ public class KafkaFactListener implements QuarantineReplayHandler {
             topics = {ReportingFactContracts.CHECKOUT_TOPIC, ReportingFactContracts.PAYMENT_TOPIC},
             autoStartup = "${reporting.projector.enabled:true}")
     public void receive(ConsumerRecord<String, byte[]> record) {
-        try {
-            process(record.topic(), record.key(), record.value());
-        } catch (InvalidMessageException invalid) {
-            quarantine.quarantine(
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    record.key(),
-                    record.value(),
-                    invalid.getMessage());
-            log.warn(
-                    "Kafka record quarantined topic={} partition={} offset={} reason={}",
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    invalid.getMessage());
-        }
+        delivery.deliver(record, () -> process(record.topic(), record.key(), record.value()));
     }
 
     @Override

@@ -4,11 +4,14 @@ import org.apache.kafka.common.serialization.*;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.annotation.EnableKafka;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
+import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.*;
 import org.springframework.kafka.listener.*;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -98,10 +101,13 @@ public class MessagingAutoConfiguration {
     }
 
     /**
-     * @return consumer factory retaining stored group offsets; auto commits and auto topic creation stay disabled
+     * @return consumer factory retaining stored group offsets; auto commits and auto topic creation stay disabled, and
+     *     the client never chooses a start position by itself ({@code auto.offset.reset=none}): a missing or deleted
+     *     position is decided by {@link ConsumerPositionGuard}
+     * @param guard start-position decisions, installed ahead of Spring's assignment handling
      */
     @Bean
-    public ConsumerFactory<String, byte[]> workflowConsumerFactory() {
+    public ConsumerFactory<String, byte[]> workflowConsumerFactory(ConsumerPositionGuard guard) {
         var common = common();
         var c = new HashMap<>(common);
         c.put("key.deserializer", StringDeserializer.class);
@@ -110,12 +116,14 @@ public class MessagingAutoConfiguration {
         c.put("enable.auto.commit", false);
         c.put("default.api.timeout.ms", 3000);
         c.put("request.timeout.ms", 3000);
-        c.put("auto.offset.reset", "earliest");
+        c.put("auto.offset.reset", "none");
         c.put("max.poll.records", 1);
         c.put("session.timeout.ms", env.getProperty("messaging.session-timeout-ms", Integer.class, 45000));
         c.put("heartbeat.interval.ms", env.getProperty("messaging.heartbeat-interval-ms", Integer.class, 3000));
         c.put("allow.auto.create.topics", false);
-        return new DefaultKafkaConsumerFactory<>(c);
+        var factory = new DefaultKafkaConsumerFactory<String, byte[]>(c);
+        guard.install(factory);
+        return factory;
     }
 
     /**
@@ -155,13 +163,23 @@ public class MessagingAutoConfiguration {
     }
 
     /**
+     * @param starts the service database's start records
+     * @return start-position decisions for every listener container of this service
+     */
+    @Bean
+    public ConsumerPositionGuard consumerPositionGuard(ConsumerStartRepository starts) {
+        return new ConsumerPositionGuard(starts);
+    }
+
+    /**
      * @param timer independent retry timer
+     * @param guard receives positions the Kafka client refuses at runtime
      * @return partition-scoped retry policy; infrastructure errors never become skipped records
      */
     @Bean
     public KafkaRetryErrorHandler workflowErrorHandler(
-            @Qualifier("kafkaRetryScheduler") ThreadPoolTaskScheduler timer) {
-        return new KafkaRetryErrorHandler(new ListenerContainerPauseService(null, timer));
+            @Qualifier("kafkaRetryScheduler") ThreadPoolTaskScheduler timer, ConsumerPositionGuard guard) {
+        return new KafkaRetryErrorHandler(new ListenerContainerPauseService(null, timer), guard);
     }
 
     /**
@@ -178,6 +196,8 @@ public class MessagingAutoConfiguration {
         factory.setCommonErrorHandler(errors);
         var settings = factory.getContainerProperties();
         settings.setAckMode(ContainerProperties.AckMode.RECORD);
+        // The guard (installed on the consumer factory) positions new partitions and commits them itself.
+        settings.setAssignmentCommitOption(ContainerProperties.AssignmentCommitOption.NEVER);
         settings.setSyncCommits(true);
         settings.setSyncCommitTimeout(Duration.ofSeconds(3));
         // A service may start before the separate topic/ACL setup job has completed, or lose permissions briefly.
@@ -216,6 +236,7 @@ public class MessagingAutoConfiguration {
 
     /**
      * @param repository retention SQL over the service's own schema
+     * @param parked parking SQL; resolved parked rows follow the resolved-quarantine window
      * @param tx service transaction template
      * @return validated cleanup; receipts and resolved quarantine rows are pruned unless
      *     {@code messaging.cleanup.receipts=false} or {@code messaging.cleanup.resolved-quarantine=false}
@@ -223,9 +244,10 @@ public class MessagingAutoConfiguration {
     @Bean
     @ConditionalOnProperty(name = "messaging.cleanup.enabled", havingValue = "true", matchIfMissing = true)
     public MessagingCleanupService messagingCleanupService(
-            MessagingMaintenanceRepository repository, TransactionTemplate tx) {
+            MessagingMaintenanceRepository repository, ParkedMessageRepository parked, TransactionTemplate tx) {
         return new MessagingCleanupService(
                 repository,
+                parked,
                 tx,
                 new MessagingCleanupService.Settings(
                         Duration.parse(env.getProperty("messaging.cleanup.outbox-retention", "P8D")),
@@ -271,11 +293,37 @@ public class MessagingAutoConfiguration {
     }
 
     /**
-     * @param outbox service-owned outbox
-     * @return periodic backlog and quarantine logging
+     * @param parking parking decisions and drain
+     * @return parked-message drain on the maintenance scheduler
      */
     @Bean
-    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox) {
-        return new MessagingDiagnosticsWorker(outbox);
+    public ParkedMessageWorker parkedMessageWorker(StreamParkingService parking) {
+        return new ParkedMessageWorker(parking);
+    }
+
+    /**
+     * @param outbox service-owned outbox
+     * @param parking parked-stream counts
+     * @return periodic backlog, quarantine and parking logging
+     */
+    @Bean
+    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox, StreamParkingService parking) {
+        return new MessagingDiagnosticsWorker(outbox, parking);
+    }
+
+    /** Registered only when the service has Spring Boot health support (Actuator). */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.health.contributor.HealthIndicator")
+    static class ListenerHealthConfiguration {
+        /**
+         * @param guard partition refusals
+         * @param registry the service's listener containers
+         * @return {@code messagingListener} health: DOWN while a partition is refused or a listener has stopped
+         */
+        @Bean
+        MessagingListenerHealthIndicator messagingListenerHealthIndicator(
+                ConsumerPositionGuard guard, KafkaListenerEndpointRegistry registry) {
+            return new MessagingListenerHealthIndicator(guard, registry);
+        }
     }
 }

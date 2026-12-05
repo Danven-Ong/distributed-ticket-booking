@@ -7,6 +7,7 @@ import com.danven.messaging.MessageReceiptService;
 import com.danven.messaging.MessagingCleanupService;
 import com.danven.messaging.MessagingMaintenanceRepository;
 import com.danven.messaging.MessagingRepository;
+import com.danven.messaging.ParkedMessageRepository;
 
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
@@ -106,6 +107,7 @@ class MessagingRetentionMigrationIT {
             var cleanup =
                     new MessagingCleanupService(
                             new MessagingMaintenanceRepository(db),
+                            new ParkedMessageRepository(db),
                             tx,
                             new MessagingCleanupService.Settings(
                                     Duration.ofDays(8),
