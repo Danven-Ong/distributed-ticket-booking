@@ -13,12 +13,15 @@ import java.util.*;
 public final class KafkaRetryErrorHandler implements CommonErrorHandler {
     private static final Logger log = LoggerFactory.getLogger(KafkaRetryErrorHandler.class);
     private final ListenerContainerPauseService pauses;
+    private final ConsumerPositionGuard guard;
 
     /**
      * @param pauses Spring-managed partition pause/resume service
+     * @param guard receives positions the Kafka client refuses at runtime
      */
-    public KafkaRetryErrorHandler(ListenerContainerPauseService pauses) {
+    public KafkaRetryErrorHandler(ListenerContainerPauseService pauses, ConsumerPositionGuard guard) {
         this.pauses = pauses;
+        this.guard = guard;
     }
 
     @Override
@@ -29,6 +32,30 @@ public final class KafkaRetryErrorHandler implements CommonErrorHandler {
     @Override
     public boolean isAckAfterHandle() {
         return false;
+    }
+
+    /**
+     * A failure outside record processing. With {@code auto.offset.reset=none}, a position that falls below the log
+     * start (records deleted while the partition was blocked) surfaces here: the client refuses to fetch it, so nothing
+     * is skipped. Only the affected partitions are paused and reported; the others keep flowing.
+     *
+     * @param failure poll or commit failure
+     * @param consumer consumer on its owning listener thread
+     * @param container owning Spring container
+     * @param batchListener unused; listeners are record listeners
+     */
+    @Override
+    public void handleOtherException(
+            Exception failure, Consumer<?, ?> consumer, MessageListenerContainer container, boolean batchListener) {
+        if (failure instanceof InvalidOffsetException invalid) {
+            consumer.pause(invalid.partitions());
+            guard.refusedByClient(
+                    consumer.groupMetadata().groupId(),
+                    invalid.partitions(),
+                    invalid.getClass().getSimpleName() + ": " + invalid.getMessage());
+            return;
+        }
+        log.error("Kafka consumer failure outside record processing error={}", failure.toString());
     }
 
     /**

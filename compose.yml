@@ -173,6 +173,9 @@ services:
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
       KAFKA_LOG_DIRS: /var/lib/kafka/data/logs
       KAFKA_LOG_RETENTION_HOURS: 168
+      # Saved consumer positions outlive the data they point into (records live at most ~14 days), so a stopped
+      # service's position is never forgotten before its unread records are; see scripts/README.md.
+      KAFKA_OFFSETS_RETENTION_MINUTES: 43200
       KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
       CLUSTER_ID: MkNhdGFsb2dMb2NhbE0wNA
       KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:?Set KAFKA_ADMIN_PASSWORD}

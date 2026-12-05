@@ -468,6 +468,20 @@ is skipped. A parked message holds no receipt until it is applied; one that fail
 validation on its turn moves to quarantine and its stream keeps waiting. Errors that are
 not gaps (a database outage, an unexpected exception) still retry at the offset.
 
+**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`);
+`ConsumerPositionGuard` decides on every assignment, ahead of Spring's own handling,
+using `messaging.consumer_start`. A partition with neither a committed offset nor a
+start record is new: the guard commits the log start, then records it. A committed
+offset with no record (consumed before the guard existed) is adopted. A partition the
+group has consumed whose saved position is gone, or whose position is below the log start
+because Kafka deleted unread records, is refused: paused where it is, logged at ERROR and
+reported DOWN by the `messagingListener` health indicator, while the other partitions
+keep flowing. Nothing is skipped silently; an operator acknowledges the loss with
+[`messaging-offsets.ps1`](../scripts/README.md#consumer-positions). The indicator is not
+part of readiness, so a refused partition never takes a service out of rotation. The
+broker keeps committed offsets for 30 days (`offsets.retention.minutes`), longer than any
+record lives, so a stopped service's position outlasts its unread records.
+
 **Retention.** Each service's maintenance thread deletes expired messaging history in
 bounded batches (every 10 minutes by default):
 
@@ -481,6 +495,8 @@ bounded batches (every 10 minutes by default):
 | Fact topics | Forever | A rebuild replays full history; finite retention needs a snapshot/bootstrap first |
 | Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
 | Applied or discarded parked rows | 30 days after resolution | Waiting rows are never deleted; they are the only copy once Kafka expires the record |
+| Consumer start records | Forever | One row per group and partition; they tell a new partition from one whose position was lost |
+| Committed consumer offsets (broker) | 30 days without a commit | Longer than any record lives, so an idle group's position never expires before its unread data |
 
 No receipt window can outlast a relay that paused past its lease and re-sends later.
 When receipts are pruned, the stream's `receipts_pruned_through` advances in the same

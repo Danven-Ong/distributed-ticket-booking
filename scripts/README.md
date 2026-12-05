@@ -8,6 +8,7 @@
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
 | [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages; list or discard parked streams |
+| [messaging-offsets.ps1](messaging-offsets.ps1) | Check consumer positions against retained data; acknowledge lost records for a refused partition |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -109,7 +110,29 @@ advances the stream, so messages arriving later for it keep parking.
 Replay recovers the quarantined record only. Parking keeps one blocked aggregate from
 holding its partition, but a partition blocked by something else (a database outage, an
 unexpected handler error, a stopped service) longer than topic retention loses unread
-records from Kafka, so repair such partitions within 7 days.
+records from Kafka, so repair such partitions within 7 days. If that happens anyway, the
+consumer refuses the partition instead of skipping ahead (see below).
+
+### Consumer positions
+
+`messaging-offsets.ps1 -ComposeProject <p> -Mode Check [-Group <g>]` is read-only: it
+lists each group's committed offset per partition beside the log start. `LOST` means
+Kafka deleted records the group never read; `MISSING` means the group has no saved
+position there. A service logs `Kafka partition refused` and its `messagingListener`
+health is DOWN while it holds such a partition paused; its other partitions keep
+working.
+
+1. Work out what was lost: the range is printed by Check and in the refusal log. Recover
+   the affected aggregates by their domain runbooks (Booking reconciliation, `Parked`,
+   quarantine replay). A lost workflow message usually surfaces later as a parked gap.
+2. Stop the service, so its group has no active members.
+3. `-Mode Reset -Group <g> -Topic <t> -Partition <n> -AcknowledgeLoss -Note "..."` prints
+   the plan; add `-Confirm` to move that one partition to the log start. The script reads
+   the committed offset back and fails unless it matches.
+4. Start the service. The partition resumes from the log start; its health returns UP.
+
+A group's offsets are kept by the broker for 30 days without a commit. Reset never
+touches another group, and never runs against a group that still has members.
 
 An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
 by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`

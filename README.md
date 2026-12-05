@@ -16,7 +16,9 @@ and a provider simulator run independently with their own databases.
   frozen snapshots, readiness, durable outboxes, deduplication and quarantine;
   bounded retention of sent messages and receipts without weakening deduplication, and
   operator replay of quarantined messages through the live path, even after Kafka expiry;
-  per-stream parking, so one blocked aggregate never stalls unrelated work on its partition.
+  per-stream parking, so one blocked aggregate never stalls unrelated work on its partition;
+  consumers never pick a start position themselves, so lost or deleted positions are refused
+  and reported instead of silently skipped.
 - Independent Reporting projections: Booking and Payment facts applied by version,
   so duplicates and late older versions never overwrite newer state; a token-protected
   occurrence report with per-source freshness and an offline rebuild from Kafka.

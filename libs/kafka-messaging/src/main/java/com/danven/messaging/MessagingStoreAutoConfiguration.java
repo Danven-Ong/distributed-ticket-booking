@@ -49,6 +49,15 @@ public class MessagingStoreAutoConfiguration {
     }
 
     /**
+     * @param db service datasource access
+     * @return consumed-partition start records
+     */
+    @Bean
+    public ConsumerStartRepository consumerStartRepository(JdbcTemplate db) {
+        return new ConsumerStartRepository(db);
+    }
+
+    /**
      * @param repository shared messaging SQL
      * @param tx service transaction template
      * @return outbox staging and relay store

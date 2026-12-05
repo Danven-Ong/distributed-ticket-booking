@@ -53,3 +53,11 @@ CREATE TABLE messaging.parked_message (
 );
 CREATE INDEX parked_waiting ON messaging.parked_message(producer,aggregate_id,sequence) WHERE state='PARKED';
 CREATE INDEX parked_resolved ON messaging.parked_message(resolved_at) WHERE resolved_at IS NOT NULL;
+
+-- Consumer start records (V15/V5/V6/V3 in the services).
+CREATE TABLE messaging.consumer_start (
+ group_id TEXT NOT NULL, topic TEXT NOT NULL, partition_id INTEGER NOT NULL CHECK (partition_id>=0),
+ initial_offset BIGINT NOT NULL CHECK (initial_offset>=0), adopted BOOLEAN NOT NULL,
+ recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ PRIMARY KEY(group_id,topic,partition_id)
+);

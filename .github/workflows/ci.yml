@@ -106,6 +106,9 @@ jobs:
           ./.github/scripts/reporting-smoke.ps1 -Mode Snapshot -Path .cache/reporting/baseline-3.json
           ./.github/scripts/checkout-smoke.ps1 -SeatOffset 4 -ResultFile .cache/reporting/checkout-3.json
           ./.github/scripts/reporting-smoke.ps1 -Mode Delta -Path .cache/reporting/baseline-3.json -CheckoutResult .cache/reporting/checkout-3.json
+      - name: Consumer positions
+        shell: pwsh
+        run: ./scripts/messaging-offsets.ps1 -ComposeProject distributed-ticket-booking -Mode Check
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
