@@ -40,3 +40,16 @@ CREATE TABLE messaging.quarantine (
  CHECK (resolved_at IS NULL OR replay_requested_at IS NULL),
  PRIMARY KEY(topic,partition_id,offset_id)
 );
+
+-- Per-stream parking (V14/V4/V5 in the services).
+CREATE TABLE messaging.parked_message (
+ message_id UUID PRIMARY KEY, body_hash TEXT NOT NULL,
+ producer TEXT NOT NULL, aggregate_id UUID NOT NULL, sequence BIGINT NOT NULL CHECK (sequence>0),
+ topic TEXT NOT NULL, partition_id INTEGER NOT NULL, offset_id BIGINT NOT NULL, record_key TEXT,
+ raw_body BYTEA NOT NULL, parked_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+ state VARCHAR(12) NOT NULL DEFAULT 'PARKED' CHECK (state IN ('PARKED','APPLIED','QUARANTINED','DISCARDED')),
+ resolved_at TIMESTAMPTZ, resolution_note VARCHAR(200), last_error VARCHAR(200),
+ CONSTRAINT parked_resolution_complete CHECK ((state='PARKED') = (resolved_at IS NULL))
+);
+CREATE INDEX parked_waiting ON messaging.parked_message(producer,aggregate_id,sequence) WHERE state='PARKED';
+CREATE INDEX parked_resolved ON messaging.parked_message(resolved_at) WHERE resolved_at IS NOT NULL;

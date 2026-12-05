@@ -7,7 +7,7 @@
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
-| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages |
+| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages; list or discard parked streams |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
 ## Inventory ownership cutover
@@ -87,7 +87,7 @@ change nothing without `-Confirm`. It never edits stored bytes, offsets or strea
    body and any stream waiting on it. Fix decoding or handling and deploy the consumer.
 2. `-Mode Replay ... -Confirm` applies the stored bytes through the service's own listener
    path and resolves the row `REPLAYED`. It works after Kafka has deleted the original,
-   needs no consumer stop, and a blocked successor then drains on its next retry. An
+   needs no consumer stop, and a blocked or parked successor then drains in order. An
    already applied record resolves as a duplicate; a missing predecessor, still-invalid
    bytes or an old sequence whose original receipt has expired are refused with the reason,
    and the row stays unresolved. Replay oldest first.
@@ -98,8 +98,18 @@ change nothing without `-Confirm`. It never edits stored bytes, offsets or strea
    advances a stream, so never discard to clear a gap.
 4. Preserve message and operation IDs. Changed business intent needs a new operation.
 
-Replay recovers the quarantined record only. A partition blocked longer than topic retention
-loses its unread successors from Kafka, so repair blocked partitions within 7 days.
+**Parked streams.** `-Mode Parked` lists streams waiting on a missing predecessor: the
+applied sequence, the sequence it waits for, parked count and oldest age. Find the
+missing message (usually a quarantined row with that sequence) and replay it; the parked
+messages then apply in order within a few seconds. If the missing message can never be
+applied, recover the aggregate by its domain runbook, then
+`-Mode DiscardParked -Source <s> -Aggregate <id> -Note "..." -Confirm`. Discarding never
+advances the stream, so messages arriving later for it keep parking.
+
+Replay recovers the quarantined record only. Parking keeps one blocked aggregate from
+holding its partition, but a partition blocked by something else (a database outage, an
+unexpected handler error, a stopped service) longer than topic retention loses unread
+records from Kafka, so repair such partitions within 7 days.
 
 An Inventory operation that reaches ACTION_REQUIRED after 24 status queries resumes
 by setting its outcome to PENDING, resetting `query_count` and making `next_query_at`

@@ -216,6 +216,7 @@ public class MessagingAutoConfiguration {
 
     /**
      * @param repository retention SQL over the service's own schema
+     * @param parked parking SQL; resolved parked rows follow the resolved-quarantine window
      * @param tx service transaction template
      * @return validated cleanup; receipts and resolved quarantine rows are pruned unless
      *     {@code messaging.cleanup.receipts=false} or {@code messaging.cleanup.resolved-quarantine=false}
@@ -223,9 +224,10 @@ public class MessagingAutoConfiguration {
     @Bean
     @ConditionalOnProperty(name = "messaging.cleanup.enabled", havingValue = "true", matchIfMissing = true)
     public MessagingCleanupService messagingCleanupService(
-            MessagingMaintenanceRepository repository, TransactionTemplate tx) {
+            MessagingMaintenanceRepository repository, ParkedMessageRepository parked, TransactionTemplate tx) {
         return new MessagingCleanupService(
                 repository,
+                parked,
                 tx,
                 new MessagingCleanupService.Settings(
                         Duration.parse(env.getProperty("messaging.cleanup.outbox-retention", "P8D")),
@@ -271,11 +273,21 @@ public class MessagingAutoConfiguration {
     }
 
     /**
-     * @param outbox service-owned outbox
-     * @return periodic backlog and quarantine logging
+     * @param parking parking decisions and drain
+     * @return parked-message drain on the maintenance scheduler
      */
     @Bean
-    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox) {
-        return new MessagingDiagnosticsWorker(outbox);
+    public ParkedMessageWorker parkedMessageWorker(StreamParkingService parking) {
+        return new ParkedMessageWorker(parking);
+    }
+
+    /**
+     * @param outbox service-owned outbox
+     * @param parking parked-stream counts
+     * @return periodic backlog, quarantine and parking logging
+     */
+    @Bean
+    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox, StreamParkingService parking) {
+        return new MessagingDiagnosticsWorker(outbox, parking);
     }
 }

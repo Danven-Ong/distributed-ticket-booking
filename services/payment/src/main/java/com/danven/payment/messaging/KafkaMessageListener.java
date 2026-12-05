@@ -1,5 +1,6 @@
 package com.danven.payment.messaging;
 
+import com.danven.messaging.MessageDeliveryService;
 import com.danven.messaging.QuarantineReplayHandler;
 
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -18,15 +19,21 @@ public class KafkaMessageListener implements QuarantineReplayHandler {
     private final MessagingService messages;
     private final MessageHandler handler;
     private final String topic;
+    private final MessageDeliveryService delivery;
 
     /**
      * @param messages service-owned transactions
      * @param handler Payment command adapter
      * @param topic the command topic this listener consumes
+     * @param delivery shared process, park or quarantine decision
      */
     public KafkaMessageListener(
-            MessagingService messages, MessageHandler handler, @Value("${messaging.input-topic}") String topic) {
+            MessagingService messages,
+            MessageHandler handler,
+            @Value("${messaging.input-topic}") String topic,
+            MessageDeliveryService delivery) {
         this.messages = messages;
+        this.delivery = delivery;
         this.handler = handler;
         this.topic = topic.trim();
     }
@@ -40,23 +47,7 @@ public class KafkaMessageListener implements QuarantineReplayHandler {
             groupId = "${messaging.group}",
             topics = "${messaging.input-topic}")
     public void receive(ConsumerRecord<String, byte[]> record) {
-        try {
-            process(record.topic(), record.key(), record.value());
-        } catch (com.danven.messaging.InvalidMessageException invalid) {
-            messages.quarantine(
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    record.key(),
-                    record.value(),
-                    invalid.getMessage());
-            log.warn(
-                    "Kafka record quarantined topic={} partition={} offset={} reason={}",
-                    record.topic(),
-                    record.partition(),
-                    record.offset(),
-                    invalid.getMessage());
-        }
+        delivery.deliver(record, () -> process(record.topic(), record.key(), record.value()));
     }
 
     @Override

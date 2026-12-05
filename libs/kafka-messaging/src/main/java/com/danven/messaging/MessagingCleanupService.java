@@ -6,8 +6,8 @@ import java.time.Duration;
 
 /**
  * Bounded retention for messaging history. Published outbox rows go after {@code outboxRetention}; resolved quarantine
- * rows after {@code quarantineRetention}; receipts after {@code receiptRetention}, together with their stream's
- * pruned-through watermark. Receipts must outlive every copy
+ * and resolved parked rows after {@code quarantineRetention}; receipts after {@code receiptRetention}, together with
+ * their stream's pruned-through watermark. Receipts must outlive every copy
  * Kafka can still redeliver: workflow topics retain 7 days and roll segments every 7 days, so a record can survive about
  * 14 days. A relay paused past its lease can still re-send later than any window; {@link MessageReceiptService}
  * classifies that copy by the watermark instead.
@@ -17,17 +17,26 @@ public class MessagingCleanupService {
     public static final Duration MINIMUM_RECEIPT_RETENTION = Duration.ofDays(15);
 
     private final MessagingMaintenanceRepository repository;
+    private final ParkedMessageRepository parked;
+    private final boolean parking;
     private final TransactionTemplate tx;
     private final Settings settings;
 
     /**
      * @param repository retention SQL over the service's own schema
+     * @param parked parking SQL; resolved parked rows are pruned with resolved quarantine, waiting rows never
      * @param tx transaction template whose manager owns the service datasource
      * @param settings validated windows and bounds
      * @throws IllegalStateException receipt cleanup enabled on a schema without a receipt table
      */
-    public MessagingCleanupService(MessagingMaintenanceRepository repository, TransactionTemplate tx, Settings settings) {
+    public MessagingCleanupService(
+            MessagingMaintenanceRepository repository,
+            ParkedMessageRepository parked,
+            TransactionTemplate tx,
+            Settings settings) {
         this.repository = repository;
+        this.parked = parked;
+        this.parking = parked.available();
         this.tx = new TransactionTemplate(tx.getTransactionManager());
         this.tx.setTimeout(10);
         this.settings = settings;
@@ -60,6 +69,14 @@ public class MessagingCleanupService {
                                                 settings.quarantineRetention(), settings.batchSize()));
                 quarantine += batch;
             } while (batch == settings.batchSize() && System.nanoTime() < deadline);
+            if (parking) {
+                do {
+                    batch =
+                            tx.execute(
+                                    s -> parked.pruneResolved(settings.quarantineRetention(), settings.batchSize()));
+                    quarantine += batch;
+                } while (batch == settings.batchSize() && System.nanoTime() < deadline);
+            }
         }
         if (settings.receipts()) {
             do {
@@ -119,7 +136,7 @@ public class MessagingCleanupService {
     /**
      * @param outbox published outbox rows deleted
      * @param receipts receipts deleted
-     * @param quarantine resolved quarantine rows deleted
+     * @param quarantine resolved quarantine and resolved parked rows deleted
      */
     public record Result(int outbox, int receipts, int quarantine) {
         /** @return whether anything was deleted */

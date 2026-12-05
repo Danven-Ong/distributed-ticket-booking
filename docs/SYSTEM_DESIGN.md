@@ -454,9 +454,19 @@ messages.
 **Quarantine.** Malformed, unsupported or conflicting messages are stored in
 `messaging.quarantine` with raw bytes, key and source coordinates. An operator replays a
 row through the service's own listener path, even after Kafka deleted the original, or
-resolves it with a reason; diagnostics count unresolved rows. Workflow sequence gaps
-block their aggregate rather than advancing; fact gaps never block.
+resolves it with a reason; diagnostics count unresolved rows. Fact gaps never block.
 See [message repair](../scripts/README.md#message-repair).
+
+**Per-stream parking.** Workflow messages apply strictly in sequence per stream (one
+producer, one aggregate). A message whose predecessor is missing first retries at its
+offset. Once the gap has lasted 30 seconds (`MESSAGING_PARKING_GAP_GRACE`), the record is
+copied to `messaging.parked_message` and its offset advances, so unrelated aggregates on
+the same partition keep flowing; later messages of that stream park behind it. When the
+predecessor is applied, live or by quarantine replay, a maintenance worker applies the
+parked messages in sequence order through the same receipt-and-effect path. No sequence
+is skipped. A parked message holds no receipt until it is applied; one that fails
+validation on its turn moves to quarantine and its stream keeps waiting. Errors that are
+not gaps (a database outage, an unexpected exception) still retry at the offset.
 
 **Retention.** Each service's maintenance thread deletes expired messaging history in
 bounded batches (every 10 minutes by default):
@@ -470,6 +480,7 @@ bounded batches (every 10 minutes by default):
 | Operation and request records | Forever | Re-sent operations converge by operation ID with new message IDs, at any age; financial audit |
 | Fact topics | Forever | A rebuild replays full history; finite retention needs a snapshot/bootstrap first |
 | Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
+| Applied or discarded parked rows | 30 days after resolution | Waiting rows are never deleted; they are the only copy once Kafka expires the record |
 
 No receipt window can outlast a relay that paused past its lease and re-sends later.
 When receipts are pruned, the stream's `receipts_pruned_through` advances in the same

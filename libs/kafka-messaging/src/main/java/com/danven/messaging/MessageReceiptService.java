@@ -73,7 +73,9 @@ public class MessageReceiptService {
                     repository.initializeStream(source, aggregate);
                     StreamPosition position = repository.lockStream(source, aggregate);
                     if (sequence > position.sequence() + 1) {
-                        throw new SequenceGapException();
+                        throw new SequenceGapException(
+                                new SequenceGapException.Gap(
+                                        messageId, hash, source, aggregate, sequence, position.sequence()));
                     }
                     if (sequence <= position.sequence()) {
                         if (position.mayHavePrunedReceipt(sequence)

@@ -49,7 +49,7 @@ class MessagingMaintenanceIT {
         outbox = new OutboxService(repository, tx);
         receipts = new MessageReceiptService(repository, tx, new ObjectMapper());
         maintenance = new MessagingMaintenanceRepository(db);
-        cleanup = new MessagingCleanupService(maintenance, tx, settings(true, 500));
+        cleanup = new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, settings(true, 500));
     }
 
     @AfterAll
@@ -174,7 +174,7 @@ class MessagingMaintenanceIT {
             apply(aggregate, i);
         }
         db.update("UPDATE messaging.receipt SET processed_at=clock_timestamp()-interval '16 days'");
-        var small = new MessagingCleanupService(maintenance, tx, settings(true, 2));
+        var small = new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, settings(true, 2));
 
         assertThat(small.run().receipts()).isEqualTo(5);
         assertThat(position(aggregate).receiptsPrunedThrough()).isEqualTo(5L);
@@ -189,7 +189,7 @@ class MessagingMaintenanceIT {
             ids[i] = apply(aggregate, i);
         }
         db.update("UPDATE messaging.receipt SET processed_at=clock_timestamp()-interval '16 days'");
-        var racing = new MessagingCleanupService(maintenance, tx, settings(true, 3));
+        var racing = new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, settings(true, 3));
         var effects = new AtomicInteger();
         var pool = Executors.newFixedThreadPool(2);
         try {
@@ -231,7 +231,7 @@ class MessagingMaintenanceIT {
     void receiptCleanupFailsFastOnASchemaWithoutReceiptsAndRunsWhenDisabled() {
         db.execute("ALTER TABLE messaging.receipt RENAME TO receipt_hidden");
         try {
-            assertThatThrownBy(() -> new MessagingCleanupService(maintenance, tx, settings(true, 500)))
+            assertThatThrownBy(() -> new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, settings(true, 500)))
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("no messaging.receipt table");
             UUID published = stage(UUID.randomUUID(), 1);
@@ -239,7 +239,7 @@ class MessagingMaintenanceIT {
                     "UPDATE messaging.outbox SET published_at=clock_timestamp()-interval '9 days' WHERE id=?",
                     published);
 
-            var reporting = new MessagingCleanupService(maintenance, tx, settings(false, 500));
+            var reporting = new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, settings(false, 500));
 
             assertThat(reporting.run()).isEqualTo(new MessagingCleanupService.Result(1, 0, 0));
         } finally {
@@ -276,7 +276,7 @@ class MessagingMaintenanceIT {
                         + " WHERE offset_id=2");
         db.update("UPDATE messaging.quarantine SET created_at=clock_timestamp()-interval '90 days' WHERE offset_id=3");
 
-        assertThat(new MessagingCleanupService(maintenance, tx, reportingSettings()).run().quarantine())
+        assertThat(new MessagingCleanupService(maintenance, new ParkedMessageRepository(db), tx, reportingSettings()).run().quarantine())
                 .as("Reporting keeps resolved rows: a rebuild would re-quarantine a pruned poison fact as new")
                 .isZero();
         assertThat(cleanup.run().quarantine()).isEqualTo(1);
