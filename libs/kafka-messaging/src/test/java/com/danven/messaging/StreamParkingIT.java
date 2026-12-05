@@ -141,6 +141,20 @@ class StreamParkingIT {
     }
 
     @Test
+    void rejectKeyQuarantinesOnlyTheFirstMatchingRecordAndIsInertWhenUnset() {
+        UUID checkout = UUID.randomUUID(), first = UUID.randomUUID();
+        var record = record("t.apply", checkout, 1, first, body(first));
+        var defective = new MessageDeliveryService(receipts, parking, record.key());
+        defective.deliver(record, () -> apply(record.topic(), record.key(), record.value()));
+        assertThat(effects).as("the test defect quarantines").isEmpty();
+        assertThat(db.queryForObject("SELECT count(*) FROM messaging.quarantine", Integer.class)).isEqualTo(1);
+
+        defective.deliver(record, () -> apply(record.topic(), record.key(), record.value()));
+        assertThat(effects).as("only the first record is rejected").containsExactly(checkout + ":1");
+        assertThat(new MessageDeliveryService(receipts, parking, " ")).isNotNull();
+    }
+
+    @Test
     void copyOfAParkedMessageIsANoOpAndTheSameIdentityWithDifferentBytesIsQuarantined() {
         UUID checkout = UUID.randomUUID();
         UUID id = park(checkout, 2);
@@ -218,6 +232,49 @@ class StreamParkingIT {
             assertThat(effects.get(i)).isEqualTo(checkout + ":" + (i + 1));
         }
         assertThat(sequence(checkout)).isEqualTo(21);
+    }
+
+    @Test
+    void conflictingMessagesAtOneSequenceApplyOnlyOneUnderTheStreamLock() throws Exception {
+        UUID checkout = UUID.randomUUID(), first = UUID.randomUUID(), second = UUID.randomUUID();
+        deliver(checkout, 1);
+        var firstInEffect = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a = pool.submit(() -> {
+                receipts.receive(body(first), first, SOURCE, checkout, 2, () -> {
+                    firstInEffect.countDown();
+                    hold(Duration.ofMillis(500));
+                    effects.add("first");
+                });
+                return null;
+            });
+            assertThat(firstInEffect.await(10, TimeUnit.SECONDS)).isTrue();
+            // A different message claims the same sequence while the first is still applying.
+            var b = pool.submit(() -> {
+                receipts.receive(body(second), second, SOURCE, checkout, 2, () -> effects.add("second"));
+                return null;
+            });
+            a.get(30, TimeUnit.SECONDS);
+            try {
+                b.get(30, TimeUnit.SECONDS);
+                fail("the second applied; effects " + effects + ", position " + sequence(checkout));
+            } catch (ExecutionException rejected) {
+                assertThat(rejected.getCause())
+                        .as("the second waits for the stream, then finds its sequence taken")
+                        .isInstanceOf(InvalidMessageException.class);
+            }
+        }
+        assertThat(effects).containsExactly(checkout + ":1", "first");
+        assertThat(sequence(checkout)).isEqualTo(2);
+    }
+
+    private static void hold(Duration duration) {
+        try {
+            Thread.sleep(duration);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     @Test

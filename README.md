@@ -86,8 +86,11 @@ Stop with `docker compose --profile app down`; stored data is preserved.
 With JDK 25, Node.js 24, PowerShell 7, `JAVA_HOME` set and Docker running, run `.\mvnw.cmd clean verify`
 (Linux/macOS: `./mvnw clean verify`). Tests use disposable databases and real
 PostgreSQL/Kafka, exercising races, retries, restarts, migrations and independent
-service processes. Compose data is preserved.
-[CI](.github/workflows/ci.yml) also runs container smoke and Kafka ACL checks.
+service processes. Compose data is preserved. After it,
+`.\mvnw.cmd -Psystem-tests -pl system-tests verify` runs the black-box system tests
+(about 5 minutes) and `-Pacceptance` the timed failure scenarios (about 16 minutes);
+see [testing](docs/SYSTEM_DESIGN.md#testing).
+[CI](.github/workflows/ci.yml) also runs the system tests, container smoke and Kafka ACL checks.
 
 ## Documentation
 

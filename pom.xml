@@ -15,5 +15,7 @@
         <module>services/reporting</module>
         <module>services/inventory</module>
         <module>services/booking</module>
+        <!-- Last: launches the packaged service jars above. -->
+        <module>system-tests</module>
     </modules>
 </project>

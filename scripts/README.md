@@ -103,7 +103,8 @@ change nothing without `-Confirm`. It never edits stored bytes, offsets or strea
 applied sequence, the sequence it waits for, parked count and oldest age. Find the
 missing message (usually a quarantined row with that sequence) and replay it; the parked
 messages then apply in order within a few seconds. If the missing message can never be
-applied, recover the aggregate by its domain runbook, then
+applied (it was deleted from Kafka unread, or is beyond repair), the aggregate is stuck:
+settle it by hand (see step 1 under Consumer positions), then
 `-Mode DiscardParked -Source <s> -Aggregate <id> -Note "..." -Confirm`. Discarding never
 advances the stream, so messages arriving later for it keep parking.
 
@@ -122,9 +123,13 @@ position there. A service logs `Kafka partition refused` and its `messagingListe
 health is DOWN while it holds such a partition paused; its other partitions keep
 working.
 
-1. Work out what was lost: the range is printed by Check and in the refusal log. Recover
-   the affected aggregates by their domain runbooks (Booking reconciliation, `Parked`,
-   quarantine replay). A lost workflow message usually surfaces later as a parked gap.
+1. Work out what was lost: the range is printed by Check and in the refusal log. A lost
+   workflow message leaves a permanent gap in its aggregate's stream: every later message
+   for that aggregate parks (`-Mode Parked`), and no tool advances a stream past a lost
+   sequence. Such an aggregate stays pending (a Booking checkout reaches `ACTION_REQUIRED`
+   after its status queries run out) and must be settled by hand against the provider and
+   Inventory. A tool to acknowledge a lost sequence is open work (finding F1, M4.4 stage 4
+   evidence).
 2. Stop the service, so its group has no active members.
 3. `-Mode Reset -Group <g> -Topic <t> -Partition <n> -AcknowledgeLoss -Note "..."` prints
    the plan; add `-Confirm` to move that one partition to the log start. The script reads

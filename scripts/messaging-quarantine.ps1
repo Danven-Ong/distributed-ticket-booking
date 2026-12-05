@@ -1,6 +1,6 @@
 # Operator view and repair of one service's quarantined and parked Kafka records. List, Show and Parked are read-only.
 # Replay asks the service to apply the stored bytes through its own listener path; Resolve records an operator decision;
-# DiscardParked closes a parked stream's waiting messages after its domain runbook. None changes raw bytes, offsets or
+# DiscardParked closes a parked stream's waiting messages after the aggregate is settled by hand. None changes raw bytes, offsets or
 # stream positions, and without -Confirm every mode is read-only.
 param(
     [Parameter(Mandatory)][string]$ComposeProject,

@@ -1,5 +1,6 @@
 package com.danven.messaging;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,14 +15,31 @@ public class MessageDeliveryService {
     private static final Logger log = LoggerFactory.getLogger(MessageDeliveryService.class);
     private final MessageReceiptService receipts;
     private final StreamParkingService parking;
+    private final String rejectKey;
+    private final AtomicBoolean rejected = new AtomicBoolean();
 
     /**
      * @param receipts quarantine storage
      * @param parking per-stream parking
      */
     public MessageDeliveryService(MessageReceiptService receipts, StreamParkingService parking) {
+        this(receipts, parking, null);
+    }
+
+    /**
+     * @param receipts quarantine storage
+     * @param parking per-stream parking
+     * @param rejectKey test only: quarantine the first record with this key, standing in for a consumer defect that a
+     *     later deploy (a restart without the setting) fixes; null or blank is inert
+     */
+    public MessageDeliveryService(MessageReceiptService receipts, StreamParkingService parking, String rejectKey) {
         this.receipts = receipts;
         this.parking = parking;
+        this.rejectKey = rejectKey == null || rejectKey.isBlank() ? null : rejectKey;
+        if (this.rejectKey != null) {
+            log.warn("Messaging test defect armed: the first record with key={} will be quarantined; test use only",
+                    this.rejectKey);
+        }
     }
 
     /**
@@ -32,7 +50,12 @@ public class MessageDeliveryService {
     public void deliver(ConsumerRecord<String, byte[]> record, Runnable process) {
         try {
             try {
+                if (rejectKey != null && rejectKey.equals(record.key()) && rejected.compareAndSet(false, true)) {
+                    throw new InvalidMessageException("Test defect: messaging.reject-key");
+                }
                 process.run();
+                CrashPoints.reach(
+                        "receipt.after-commit", record.topic(), record.partition() + "@" + record.offset());
             } catch (SequenceGapException gap) {
                 if (!parking.park(
                         gap.gap(), record.topic(), record.partition(), record.offset(), record.key(), record.value())) {

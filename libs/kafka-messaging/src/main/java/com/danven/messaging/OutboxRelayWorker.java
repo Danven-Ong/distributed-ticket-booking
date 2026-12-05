@@ -60,6 +60,7 @@ public class OutboxRelayWorker {
                 publisher
                         .send(work.topic(), work.aggregate().toString(), work.body().getBytes(StandardCharsets.UTF_8))
                         .get(8, TimeUnit.SECONDS);
+                CrashPoints.reach("relay.after-send", work.topic(), work.id());
                 messages.published(work);
             } catch (Exception failure) {
                 if (failure instanceof InterruptedException) {

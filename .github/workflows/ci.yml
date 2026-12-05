@@ -11,7 +11,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       POSTGRES_PASSWORD: ci-smoke-test-only
       PAYMENT_DB_PASSWORD: ci-payment-database-only
@@ -43,6 +43,10 @@ jobs:
         run: |
           chmod +x mvnw
           ./mvnw -B -ntp clean verify
+      - name: System tests
+        # Black-box fast suite on the jars just built: crash points, poison repair, lost consumer position,
+        # Reporting outage. One Postgres and one Kafka container; services run as processes.
+        run: ./mvnw -B -ntp -Psystem-tests -pl system-tests verify
       - name: Validate Compose
         env:
           POSTGRES_PASSWORD: ci-config-validation-only
@@ -132,5 +136,7 @@ jobs:
           path: |
             services/*/target/surefire-reports/
             services/*/target/failsafe-reports/
+            system-tests/target/failsafe-reports/
+            .cache/system-tests/
             .cache/service-tests/
             .cache/security/*.json

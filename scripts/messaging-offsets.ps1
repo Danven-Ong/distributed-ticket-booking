@@ -94,7 +94,7 @@ if ($null -eq $logStart) { throw "No partition $key" }
 $committed = $state.committed[$key]
 $lost = if ($committed -and $committed -ne '-' -and [long]$committed -lt $logStart) { "offsets $committed..$($logStart - 1)" } else { 'an unknown range (no saved position)' }
 Write-Output "Group $Group partition $key`: committed '$committed', log start $logStart. Records lost: $lost."
-Write-Output 'Recover the affected aggregates by their domain runbooks (reconciliation, Parked, quarantine) before relying on them.'
+Write-Output 'A lost workflow message leaves its aggregate''s later messages parked; no tool advances past it. Settle those aggregates by hand (scripts/README.md, Consumer positions).'
 if (-not $Confirm) {
     Write-Output "Dry run: would move $Group on $key to offset $logStart. Pass -Confirm."
     return

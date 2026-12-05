@@ -49,6 +49,19 @@ public class MessagingStoreAutoConfiguration {
     }
 
     /**
+     * @param env {@code messaging.crash-point}, {@code messaging.crash-point-topic}, {@code messaging.crash-point-marker}
+     * @return the crash point armed for this process; {@code none} unless a system test configured one
+     */
+    @Bean
+    public CrashPoints.Armed messagingCrashPoints(Environment env) {
+        return CrashPoints.configure(
+                env.getProperty("messaging.crash-point"),
+                env.getProperty("messaging.crash-point-topic"),
+                env.getProperty("messaging.crash-point-marker"),
+                Runtime.getRuntime()::halt);
+    }
+
+    /**
      * @param db service datasource access
      * @return consumed-partition start records
      */
@@ -110,10 +123,12 @@ public class MessagingStoreAutoConfiguration {
     /**
      * @param receipts quarantine storage
      * @param parking per-stream parking
+     * @param env {@code messaging.reject-key}, a system-test consumer defect; unset in every deployment
      * @return the listeners' process, park or quarantine decision
      */
     @Bean
-    public MessageDeliveryService messageDeliveryService(MessageReceiptService receipts, StreamParkingService parking) {
-        return new MessageDeliveryService(receipts, parking);
+    public MessageDeliveryService messageDeliveryService(
+            MessageReceiptService receipts, StreamParkingService parking, Environment env) {
+        return new MessageDeliveryService(receipts, parking, env.getProperty("messaging.reject-key"));
     }
 }

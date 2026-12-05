@@ -523,7 +523,41 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 
 JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
 covering races, duplicates, outages, restarts and migrations. Each service owns its
-focused tests; cross-service scenarios still live in Booking's integration tests and
-are planned to move to a separate `system-tests` module.
-[CI](../.github/workflows/ci.yml) adds container smokes, Kafka ACL checks and
-dependency/image scans. See [verification](../README.md#verification).
+focused tests; older cross-service scenarios still live in Booking's integration tests.
+[CI](../.github/workflows/ci.yml) adds the fast system tests, container smokes, Kafka ACL
+checks and dependency/image scans. See [verification](../README.md#verification).
+
+**System tests.** [`system-tests`](../system-tests) treats the services as black boxes:
+it starts the five built jars as processes against one PostgreSQL and one Kafka
+container, drives them over HTTP and checks them against each service's own database.
+`-Psystem-tests` runs the fast suite (about 5 minutes, in CI): a crash at each of four
+messaging crash points, quarantine replay draining a parked stream, a consumer refusing
+a partition whose unread records were deleted, and a Reporting outage. Crash points
+(`messaging.crash-point`) and the test defect (`messaging.reject-key`) are inert unless
+set; no deployment sets them.
+
+**Acceptance.** `-Pacceptance` runs the timed scenarios, each on a fresh stack, and writes
+per-second samples to `.cache/acceptance/`. Measured on a single broker on a 16 GB
+laptop, service heaps 256 MB, three runs each (worst of three shown):
+
+| Scenario | Target | Measured (worst of three) |
+| --- | --- | --- |
+| A1 crash at each of four messaging points, holds and payments | Converges, no duplicates | All 8 converged within 2.6 s of restart; a relay crash puts the message on Kafka twice (resent after its 30 s lease), applied once |
+| A2 Kafka paused 60 s under 1 checkout/s | Drained within 30 s of unpause; admitted checkouts terminal within 120 s | Drained 25.1 s after unpause; all 45 admitted checkouts confirmed by 24.0 s; 35 holds requested early rejected `COMMAND_TOO_OLD` |
+| A3a Payment stopped 60 s, 10 checkouts in flight | Pending, no refund; terminal within 60 s of restart | All pending, no refunds; all confirmed 6.6 s after restart |
+| A3b Inventory stopped 60 s, holds and 5 finalizations in flight | Expired holds rejected, never stale; finalizations complete | Finalizations held `FINALIZATION_PENDING`, confirmed 3.0 s after restart; early holds rejected, late holds allocated on fresh time |
+| A3c Reporting stopped during 30 checkouts | Checkouts unaffected; caught up within 30 s | All confirmed (p95 2.5 s); reconciled 1.2 s after restart |
+| A4 120 checkouts in 20 s, 20 cancelled, 3 already reconciling | All terminal within 120 s of the last submission | All terminal by 55.0 s; p50 43.2 s, p95 52.8 s; Booking outbox peak 352 (oldest 50.2 s); drained 0.6 s after |
+| A6 Reporting after A4, then offline rebuild | Equal to Booking and Payment before and after | Exact (103 confirmed, 20 cancelled, captured and refunded amounts); FRESH 5.0 s after the rebuild restart |
+| A5 quarantined command, parked successors, replay (fast suite) | Unrelated traffic within grace + 10 s; replay drains in order | Unrelated checkout applied in 29 ms; replay drained the parked successors in sequence |
+| A7 records deleted unread (fast suite) | Partition refused, health DOWN, others flow; reset resumes | As targeted; the lost checkout stays pending (see below) |
+
+No run found a duplicate allocation, charge, refund or receipt.
+
+Inventory refuses a hold command older than 28 seconds, so outages longer than that
+reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.
+Booking's relay is the slowest publisher (14-17 records/s on this machine), so under a
+burst its outbox, not Kafka or the consumers, sets latency. A workflow message Kafka
+deletes unread leaves its aggregate's later messages parked; no tool yet advances a
+stream past a lost sequence, so such an aggregate is settled by hand
+([consumer positions](../scripts/README.md#consumer-positions)).
