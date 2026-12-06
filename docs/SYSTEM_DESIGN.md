@@ -4,11 +4,8 @@ Customers choose specific seats for a performance. Competing requests must never
 sell the same seat twice, and purchases must complete or recover across crashes,
 retries and lost messages without losing financial identities.
 
-**Status:** Catalog publication, holds, allocation, finalization, cancellation,
-payments and refunds run over Kafka. Payment keeps HTTP only to the provider and for
-read-only diagnostics. Reporting projects Booking and Payment facts into its own
-database and serves a protected report. The [API reference](api.md) documents
-implemented endpoints.
+Services coordinate over Kafka. The only service-to-service HTTP calls are Booking's live
+reads from Inventory and Payment's provider calls. Endpoints are in the [API reference](api.md).
 
 Non-goals: real charges, card storage or notifications; partial cancellation,
 transfer or dynamic pricing; editing published Catalog data; production HA on the
@@ -55,7 +52,8 @@ Exact SQL: [Booking](../services/booking/src/main/resources/db/migration),
 ### Booking
 
 `hold_id` and `payment_id` reference Inventory and Payment. Purchase membership
-is history, not current seat ownership.
+is history, not current seat ownership. `payment_request` and `inventory_operation` hold
+the saga state: phase, last observed result and whether a person must act.
 
 ```mermaid
 erDiagram
@@ -68,7 +66,8 @@ erDiagram
     CONFIRMED_BOOKING ||--|{ BOOKED_SEAT : ""
     SEAT ||--o{ BOOKED_SEAT : ""
     CONFIRMED_BOOKING ||--o| CANCELLATION : ""
-    CHECKOUT ||--o{ SAGA_OPERATION : ""
+    CHECKOUT ||--o{ PAYMENT_REQUEST : ""
+    CHECKOUT ||--o{ INVENTORY_OPERATION : ""
     ACCOUNT {
         uuid id PK
         varchar username UK
@@ -117,10 +116,20 @@ erDiagram
         uuid booking_id FK,UK
         timestamptz cancelled_at
     }
-    SAGA_OPERATION {
-        uuid operation_id PK
+    PAYMENT_REQUEST {
+        uuid id PK
         uuid checkout_id FK
-        text binding
+        uuid payment_id UK
+        varchar phase
+        varchar observed_status
+        bigint observed_version
+        boolean action_required
+    }
+    INVENTORY_OPERATION {
+        uuid id PK
+        uuid checkout_id
+        uuid booking_id
+        text kind
         text outcome
     }
 ```
@@ -129,6 +138,7 @@ erDiagram
 
 One allocation row per occurrence/seat points to its current hold or purchase
 (nullable, mutually exclusive). Historical membership survives release and resale.
+`operation` stores each decided command's result, so a retried command gets the same answer.
 
 ```mermaid
 erDiagram
@@ -299,14 +309,17 @@ already applied, so delayed or duplicate results cannot move a checkout backward
 
 ```mermaid
 sequenceDiagram
+    actor Customer
     participant B as Booking
     participant K as Kafka
     participant P as Payment
     participant S as Provider simulator
     participant I as Inventory
+    Customer->>B: Check out hold (HTTP, idempotency key)
     B->>I: Read owned hold and Catalog binding (HTTP)
     I-->>B: Authoritative hold observation
     B->>B: Save purchase terms and payment command
+    B-->>Customer: 201 checkout, payment pending
     B->>K: RequestPayment
     K->>P: Deliver payment command
     P->>P: Save attempt and financial identity
@@ -323,57 +336,75 @@ sequenceDiagram
     I->>K: FinalizationAccepted
     K->>B: Deliver accepted result
     B->>B: Confirm booking
+    Customer->>B: Poll checkout (HTTP)
+    B-->>Customer: CONFIRMED with booking ID
 ```
 
-A definitive finalization rejection after payment starts a [refund](#refunds); a
+A definitive finalization rejection after payment starts a [refund](#cancellation-and-refunds); a
 missing result stays pending and is reconciled. Only a confirmed decline permits
 another payment attempt within the original deadline.
 
-### Cancellation
+### Cancellation and refunds
 
 ```mermaid
 sequenceDiagram
+    actor Customer
     participant B as Booking
     participant K as Kafka
     participant I as Inventory
+    participant P as Payment
+    participant S as Provider simulator
+    Customer->>B: Cancel booking (HTTP, idempotency key)
     B->>B: Save CANCELLING and cancellation command
+    B-->>Customer: 202 CANCELLING
     B->>K: CancelAllocation
     K->>I: Deliver cancellation command
-    I->>I: Lock original allocation and check event cutoff
-    I->>I: Commit allocation release and accepted result
+    I->>I: Lock allocation, check event cutoff, release seats
     I->>K: CancellationAccepted
     K->>B: Deliver accepted result
     B->>B: Commit CANCELLED and refund command
-```
-
-Inventory checks the cutoff under lock using database time. Rejection leaves the
-booking `CONFIRMED`; an unknown result stays `CANCELLING`.
-
-### Refunds
-
-Booking's refund decision and its `RequestRefund` commit together, keyed by a stable
-refund command ID. An owed refund is never rejected for the hold deadline.
-
-```mermaid
-sequenceDiagram
-    participant B as Booking
-    participant K as Kafka
-    participant P as Payment
-    participant S as Provider simulator
-    B->>K: RequestRefund (saved command)
+    B->>K: RequestRefund (stable refund ID)
     K->>P: Deliver refund command
-    P->>P: Save refund against original financial identity
-    P->>K: RefundAccepted (not completion)
+    P->>P: Save refund against the original payment
     P->>S: Refund or query status (HTTP, stable refund ID)
     S-->>P: Authoritative refund outcome
-    P->>P: Commit refund outcome and result outbox
     P->>K: PaymentStateChanged (REFUNDED)
     K->>B: Deliver refund result
-    B->>B: Record refund progress
+    Customer->>B: Poll booking (HTTP)
+    B-->>Customer: CANCELLED, refund REFUNDED
 ```
 
-Unknown provider outcomes stay pending and are reconciled with the same identities.
-Refund delay never reverses an accepted cancellation.
+Inventory checks the cutoff under lock using database time. Rejection leaves the booking
+`CONFIRMED`; an unknown result stays `CANCELLING`. The same refund path compensates a
+checkout whose payment was captured too late or whose finalization was rejected. An owed
+refund is never refused for the hold deadline, unknown provider outcomes are reconciled
+with the same IDs, and a slow refund never reverses an accepted cancellation.
+
+### Checkout lifecycle
+
+Checkout and cancellation are sagas coordinated by Booking; a refund is the compensation.
+
+```mermaid
+stateDiagram-v2
+    [*] --> PAYMENT_PENDING
+    PAYMENT_PENDING --> DECLINED: payment declined
+    DECLINED --> PAYMENT_PENDING: retry before the deadline
+    PAYMENT_PENDING --> EXPIRED: deadline passed, nothing charged
+    PAYMENT_PENDING --> FINALIZATION_PENDING: payment succeeded
+    PAYMENT_PENDING --> REFUND_PENDING: captured after the deadline
+    FINALIZATION_PENDING --> CONFIRMED: Inventory finalized
+    FINALIZATION_PENDING --> REFUND_PENDING: finalization rejected
+    REFUND_PENDING --> REFUNDED
+    CONFIRMED --> CANCELLING: customer cancels
+    CANCELLING --> CONFIRMED: past the cutoff
+    CANCELLING --> CANCELLED: seats released, refund requested
+```
+
+Stalled steps are reconciled with their original IDs: up to 24 status queries, then
+`ACTION_REQUIRED`. Silence or NOT_FOUND never proves failure, so nothing is compensated
+without a definitive answer. If Booking only gave up waiting, a later authoritative answer
+resumes the checkout; an inconsistency waits for a person. Stale results never release a
+replacement allocation.
 
 ## Kafka contracts
 
@@ -394,142 +425,80 @@ correlation/causation and source time. Commands bind owner, terms and related
 identities; reusing an identity with changed terms is a conflict. Local Kafka has
 one broker and three partitions per topic.
 
-Payment saves an outcome for every financial command, including definitive
-rejections, so retries replay it, even after the hold deadline. It emits one
-`PaymentStateChanged` per stored version change, never for unchanged provider polls.
-`GetPaymentOperationStatus` is read-only; absent work is `UNKNOWN`, never a rejection.
-Payment and Inventory commands for one checkout use separate sequences, so neither
-consumer sees gaps from the other's stream.
+Every command's outcome is stored, including definitive rejections, so a retry gets the
+same answer. Payment emits one `PaymentStateChanged` per stored version change; a status
+query is read-only, and absent work is `UNKNOWN`, never a rejection. A checkout's Payment
+and Inventory commands use separate sequences.
 
-Facts carry complete current state, staged in the same transaction as each change:
-Booking on checkout creation and every resolution change, Payment on attempt
-creation and every stored version change, with Payment's captured and refunded
-amounts (cash flow, not revenue). Their sequence is a per-key version. Consumers keep
-the highest version per key, ignore exact duplicates and older versions, quarantine
-different content at the same version, and never wait for gaps. Fact topics keep
-every version (no compaction, no time or size expiry), so a rebuild replays the full
-history and never depends on publication order. Storage and rebuild time grow with
-history; finite retention first needs a tested snapshot/bootstrap design. Booking V12
-and Payment V3 backfill version 1 for existing data. The relay publishes coordination
-messages before facts, so a fact backlog never delays a workflow. No service
-coordinates from facts.
+**Facts** carry complete current state and are staged in the same transaction as each
+change. Their sequence is a per-key version: consumers keep the highest, ignore duplicates
+and older versions, quarantine different content at the same version, and never wait for
+gaps. Fact topics keep every version, so a rebuild replays full history. The relay sends
+workflow messages before facts, and no service coordinates from facts.
 
-The relay keeps per-stream order within one relay, not across instances. A relay that
-pauses past its 30-second lease cannot acknowledge the row, but its send can still
-land after a successor has published newer versions. Workflow consumers skip such
-duplicates by receipt, or by the pruned-through watermark once the receipt has expired
-(see retention below); fact consumers ignore them by version.
-
-Reporting (group `reporting-projections-v1`) applies each fact in one transaction
-with a version-fenced upsert: a higher version replaces the row, while an older version
-or the exact bytes already stored are ignored and counted. Different bytes at the stored
-version, or a newer version that changes an immutable field (checkout occurrence,
-amount, seats, creation time; payment checkout and amount), are quarantined. Reporting
-uses no receipts or stream positions, because a quarantined version must never block
-the versions after it.
-
-Reports are computed at read time in one repeatable-read snapshot: checkout counts and
-payment sums are aggregated separately per occurrence, then joined, so several attempts
-never multiply a booking. A payment whose checkout fact has not arrived is reported as
-unattributed. A lag sampler compares each fact topic's end offsets with the group's
-committed offsets every 5 s: a source is STALE without a recent sample or when behind for
-over 30 s, and REBUILDING from a fresh database or rebuild until both sources catch up.
-Freshness describes the data, not projector liveness; listener health is not yet part of
-readiness. The [offline rebuild](../scripts/README.md#reporting-rebuild) resets the group to the
-earliest offsets before truncating, so an interrupted rebuild replays harmlessly.
+**Reporting** applies each fact with a version-fenced upsert and computes reports at read
+time in one snapshot, so several payment attempts never multiply a booking. A source is
+STALE when its consumer lags for over 30 s. The
+[offline rebuild](../scripts/README.md#reporting-rebuild) resets the group before
+truncating, so an interrupted rebuild replays harmlessly.
 
 ## Reliability patterns
 
-**Outbox and idempotent consumers.** Each service commits business changes, receipts
-and outgoing messages in one transaction. Spring Kafka listeners commit the offset
-only after the database commit. A failure pauses and retries only its partition, with
-no skip on exhaustion. A separate relay publishes stored bytes in bounded batches.
-The outbox, receipt and quarantine SQL, the relay, Kafka transport settings and
-partition retry live in the shared [`libs/kafka-messaging`](../libs/kafka-messaging)
-library. It runs against each service's own `messaging` schema; each service still owns
-those tables and migrations, its contracts, validation and handlers, and runs its own
-relay. Fact streams listed in `messaging.deferred-streams` are claimed after workflow
-messages.
+```mermaid
+flowchart LR
+    T["Business change + outbox row<br/>(one transaction)"] --> RL[Relay] --> K[Kafka]
+    K --> V{Valid?}
+    V -- no --> Q["Quarantine<br/>replay or resolve"]
+    V -- yes --> S{Stream sequence}
+    S -- next --> A["Effect + receipt + position<br/>(one transaction), then commit offset"]
+    S -- already applied --> D["Skip duplicate;<br/>a conflict is quarantined"]
+    S -- gap --> G["Retry 30 s, then park;<br/>partition moves on"]
+    G -- predecessor applied --> A
+    G -- predecessor lost --> L["Resend from outbox,<br/>or acknowledge lost"]
+```
 
-**Quarantine.** Malformed, unsupported or conflicting messages are stored in
-`messaging.quarantine` with raw bytes, key and source coordinates. An operator replays a
-row through the service's own listener path, even after Kafka deleted the original, or
-resolves it with a reason; diagnostics count unresolved rows. Fact gaps never block.
-See [message repair](../scripts/README.md#message-repair).
+**Outbox and receipts.** Each service commits business changes, receipts and outgoing
+messages in one transaction; the Kafka offset is committed only after it. A failure
+retries only its partition, never skipping. The shared
+[`libs/kafka-messaging`](../libs/kafka-messaging) library provides the outbox, relay,
+receipts and quarantine; each service owns its own `messaging` tables, contracts and
+handlers.
 
-**Per-stream parking.** Workflow messages apply strictly in sequence per stream (one
-producer, one aggregate). A message whose predecessor is missing first retries at its
-offset. Once the gap has lasted 30 seconds (`MESSAGING_PARKING_GAP_GRACE`), the record is
-copied to `messaging.parked_message` and its offset advances, so unrelated aggregates on
-the same partition keep flowing; later messages of that stream park behind it. When the
-predecessor is applied, live or by quarantine replay, a maintenance worker applies the
-parked messages in sequence order through the same receipt-and-effect path. No sequence
-is skipped. A parked message holds no receipt until it is applied; one that fails
-validation on its turn moves to quarantine and its stream keeps waiting. Errors that are
-not gaps (a database outage, an unexpected exception) still retry at the offset.
+**Quarantine.** Malformed, unsupported or conflicting messages are stored with raw bytes
+and key. An operator replays them through the live path, even after Kafka deleted the
+original, or resolves them ([message repair](../scripts/README.md#message-repair)).
 
-**Lost sequences.** A message Kafka deleted before its consumer read it leaves a gap no
-replay can fill. The operator tooling checks the producer's outbox: if it still holds the
-original, marking that row unsent makes the relay send the same bytes again, and the
-stream drains as for any late message. Only when the original is gone everywhere may an
-operator file a `messaging.lost_sequence` request; the consumer decides it under the
-stream lock (position exactly one short, a later message parked, gap older than 15
-minutes, no unresolved quarantine row that could be the message) and moves the stream
-past that one sequence. A copy of an acknowledged sequence arriving later is quarantined,
-before and after receipt cleanup. See
-[parked streams](../scripts/README.md#message-repair).
+**Parking.** Workflow messages apply strictly in sequence per stream (one producer, one
+aggregate). A message whose predecessor is missing parks after 30 seconds, so unrelated
+aggregates on its partition keep flowing; parked messages apply in order once the gap
+fills. No sequence is skipped.
 
-**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`);
-`ConsumerPositionGuard` decides on every assignment, ahead of Spring's own handling,
-using `messaging.consumer_start`. A partition with neither a committed offset nor a
-start record is new: the guard commits the log start, then records it. A committed
-offset with no record (consumed before the guard existed) is adopted. A partition the
-group has consumed whose saved position is gone, or whose position is below the log start
-because Kafka deleted unread records, is refused: paused where it is, logged at ERROR and
-reported DOWN by the `messagingListener` health indicator, while the other partitions
-keep flowing. Nothing is skipped silently; an operator acknowledges the loss with
-[`messaging-offsets.ps1`](../scripts/README.md#consumer-positions). The indicator is not
-part of readiness, so a refused partition never takes a service out of rotation. The
-broker keeps committed offsets for 30 days (`offsets.retention.minutes`), longer than any
-record lives, so a stopped service's position outlasts its unread records.
+**Lost sequences.** If Kafka deleted a message unread, the operator resends it from the
+producer's outbox. Only when it is gone everywhere may they acknowledge it lost; the
+consumer accepts that only if the stream is exactly one short, a later message is parked,
+the gap is over 15 minutes old and no quarantined row could be the message. A late copy
+of an acknowledged sequence is quarantined.
 
-**Retention.** Each service's maintenance thread deletes expired messaging history in
-bounded batches (every 10 minutes by default):
+**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`). A
+new partition starts at the log start; a partition whose position is lost, or whose unread
+records were deleted, is paused, logged and reported DOWN while the others keep flowing,
+until an operator acknowledges the loss with
+[`messaging-offsets.ps1`](../scripts/README.md#consumer-positions).
+
+**Retention.** Maintenance deletes expired messaging history in bounded batches:
 
 | Data | Kept | Why |
 | --- | --- | --- |
-| Published outbox rows | 21 days after publication | A workflow record can live about 14 days in Kafka; the outbox copy stays 7 days longer so a record deleted unread can be resent |
-| Receipts | 15 days after processing | Workflow topics keep 7 days and roll segments every 7, so Kafka can redeliver a record for about 14 days |
-| Receipts from before V13/V3/V4 | Forever | They carry no stream, so cleanup cannot account for them; a finite set |
-| Stream positions, outgoing sequences | Forever | They stop an old sequence from applying again; one row per aggregate |
-| Operation and request records | Forever | Re-sent operations converge by operation ID with new message IDs, at any age; financial audit |
-| Fact topics | Forever | A rebuild replays full history; finite retention needs a snapshot/bootstrap first |
-| Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
-| Applied or discarded parked rows | 30 days after resolution | Waiting rows are never deleted; they are the only copy once Kafka expires the record |
-| Consumer start records | Forever | One row per group and partition; they tell a new partition from one whose position was lost |
-| Lost-sequence requests | Forever | The audit record of each acknowledged loss; a late copy of that sequence is quarantined at any age |
-| Committed consumer offsets (broker) | 30 days without a commit | Longer than any record lives, so an idle group's position never expires before its unread data |
+| Published outbox rows | 21 days | Outlive Kafka (about 14 days) so a lost record can be resent |
+| Receipts | 15 days | Kafka can redeliver for about 14 days |
+| Stream positions, sequences, operations | Forever | Stop old messages reapplying; financial audit |
+| Fact topics | Forever | A rebuild replays full history |
+| Resolved quarantine and parked rows | 30 days (Reporting quarantine: forever) | Unresolved rows are never deleted |
+| Lost-sequence requests | Forever | Audit of each acknowledged loss |
+| Consumer offsets (broker) | 30 days idle | Longer than any record lives |
 
-No receipt window can outlast a relay that paused past its lease and re-sends later.
-When receipts are pruned, the stream's `receipts_pruned_through` advances in the same
-transaction. An old sequence at or below it with no retained receipt is skipped and
-counted (`expired_duplicate_count`) instead of being quarantined. A different message
-at such a sequence is skipped the same way, because its original bytes are gone;
-while the original receipt is retained, a conflict is still quarantined. The upgrade
-records each stream's applied sequence as `legacy_through`: sequences up to it keep
-their pre-upgrade receipts, so a different message there is always quarantined. New
-receipts must carry their stream, which fences out previous service versions (see the
-[upgrade](../scripts/README.md#messaging-retention-upgrade)).
-
-**Saga recovery.** Booking reconciles stalled operations with their original IDs:
-up to 24 status queries, then ACTION_REQUIRED. If that attention only records Booking
-giving up waiting, a later authoritative Payment answer (succeeded, declined or refunded,
-at least as new as the last one seen) clears it and the saga continues, for example after
-a lost result is restored; attention for an inconsistency stays until a person acts. A
-missing response or NOT_FOUND never proves failure, so compensation needs a durable
-acceptance or definitive rejection.
-Stale results cannot release replacement allocations, and only Payment reconciles
-provider uncertainty.
+An old sequence whose receipt has expired is skipped and counted instead of quarantined,
+so a late re-send never reapplies.
 
 **Security.** Kafka uses per-service SASL identities and topic/group ACLs on loopback
 ports, unencrypted and unsuitable for Internet use. Service HTTP reads use scoped
@@ -538,10 +507,9 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 ## Testing
 
 JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
-covering races, duplicates, outages, restarts and migrations. Each service owns its
-focused tests; older cross-service scenarios still live in Booking's integration tests.
+covering races, duplicates, outages, restarts and migrations.
 [CI](../.github/workflows/ci.yml) adds the fast system tests, container smokes, Kafka ACL
-checks and dependency/image scans. See [verification](../README.md#verification).
+checks and dependency/image scans. See [tests](../README.md#tests).
 
 **System tests.** [`system-tests`](../system-tests) treats the services as black boxes:
 it starts the five built jars as processes against one PostgreSQL and one Kafka

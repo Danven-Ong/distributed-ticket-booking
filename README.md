@@ -1,59 +1,67 @@
 # Distributed Ticket Booking System
 
-A Java/Spring Boot backend for assigned-seat booking with concurrency-safe holds,
-idempotent checkout and recoverable payments. Booking, Payment, Inventory, Reporting
-and a provider simulator run independently with their own databases.
+Assigned-seat ticket booking built as independent Java/Spring Boot services that
+coordinate over Kafka. Seats are never double-booked, a checkout settles correctly
+through crashes, outages and lost messages, and each of those cases is tested.
 
-## Capabilities
+## What it does
 
-- Atomic holds for 1–6 seats, capped at five minutes/event start; database locking
-  prevents double booking across instances.
-- Checkout with saved prices, stable retry keys and lost-response recovery.
-- Asynchronous payment reconciliation and compensating refunds.
-- Whole-booking cancellation with Inventory-confirmed release and recoverable full refunds.
-- Session authentication, CSRF protection and owner-only booking history.
-- Kafka Catalog publication, asynchronous holds and allocation decisions, with
-  frozen snapshots, readiness, durable outboxes, deduplication and quarantine;
-  bounded retention of sent messages and receipts without weakening deduplication, and
-  operator replay of quarantined messages through the live path, even after Kafka expiry;
-  per-stream parking, so one blocked aggregate never stalls unrelated work on its partition;
-  consumers never pick a start position themselves, so lost or deleted positions are refused
-  and reported instead of silently skipped.
-- Independent Reporting projections: Booking and Payment facts applied by version,
-  so duplicates and late older versions never overwrite newer state; a token-protected
-  occurrence report with per-source freshness and an offline rebuild from Kafka.
+- **Holds:** 1–6 seats held atomically; Inventory is the only allocator.
+- **Checkout:** saved prices, idempotent retries and lost-response recovery. Payment
+  reconciles uncertain provider outcomes and refunds money captured after a hold expired.
+- **Cancellation:** Inventory-confirmed release with a full refund.
+- **Reporting:** its own projections built from Kafka, rebuildable offline; checkout never
+  depends on it.
+- **Security:** session auth with CSRF, owner-only history, scoped service tokens, and a
+  Kafka identity with topic ACLs per service.
 
-Payments are simulated. Booking coordinates Inventory and Payment over Kafka;
-Payment reconciles with the provider over HTTP. Cloud deployment is planned.
+## How it stays correct
+
+- **Exactly-once effects:** transactional outbox, per-stream sequences and receipts apply
+  each message once per database.
+- **No head-of-line blocking:** a message that arrives early parks, and its partition
+  keeps flowing.
+- **Visible failures:** bad messages are quarantined and replayable. Consumers never pick
+  their own start offset, so a lost position is refused and reported, not skipped.
+- **Repair tools:** a message Kafka lost is resent from the producer's outbox or, once
+  gone everywhere, acknowledged lost behind guards.
+- **Saga recovery:** retries keep their original IDs, and silence never triggers a refund.
 
 ## Architecture
 
-Each service owns its database. Nothing depends on Reporting, so its downtime never blocks checkout.
+Each service owns its database. Nothing depends on Reporting.
 
-```mermaid
-flowchart LR
-    C[Customer] -->|HTTP| B["Booking: customer APIs and durable saga"]
-    B <-->|Commands and results| K[Kafka]
-    K <--> I["Inventory: holds and allocation"]
-    K <--> P["Payment: financial state"]
-    P <-->|HTTP| S[Provider simulator]
-    K --> R["Reporting: independent projections"]
-    B --> BDB[(Booking DB)]
-    I --> IDB[(Inventory DB)]
-    P --> PDB[(Payment DB)]
-    S --> SDB[(Provider DB)]
-    R --> RDB[(Reporting DB)]
-```
+![Architecture: services coordinate through Kafka, each with its own database](docs/architecture.svg)
 
-See [system design](docs/SYSTEM_DESIGN.md) for current behavior and target message sequences.
+Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, JUnit and
+Testcontainers, GitHub Actions.
 
-Java 25, Spring Boot/Security/Session JDBC, PostgreSQL, Spring JDBC and Flyway.
-Docker Compose runs the local stack; JUnit/Testcontainers and GitHub Actions verify it.
+For data models, the checkout and cancellation flows, the checkout lifecycle and the
+messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
+
+## Verified failure drills
+
+Single Kafka broker on a 16 GB laptop, worst of three runs
+([details](docs/SYSTEM_DESIGN.md#testing)):
+
+| Drill | Result |
+| --- | --- |
+| Crash at each of 8 messaging points | All converged within 2.6 s of restart |
+| Kafka paused 60 s under load | Backlog drained 25.1 s after unpause; admitted checkouts confirmed |
+| Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s, 1.2 s after restart |
+| 120 checkouts in 20 s | All terminal by 55 s (p95 52.8 s) |
+| Kafka deletes unread messages | Partition refused, others flow; settled by resend or acknowledgement |
+| Reporting rebuilt offline | Totals exact |
+
+No run found a duplicate allocation, charge, refund or receipt.
+
+**Limits:** runs locally only (Compose, one broker), not yet deployed. Payments are
+simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox relay
+(14–17 records/s) sets burst latency.
 
 ## Quick start
 
-Requires Docker Desktop with Linux containers and PowerShell 7. For a fresh stack,
-from the repository root:
+Requires Docker Desktop and PowerShell 7. From the repository root:
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -61,38 +69,32 @@ docker compose --profile app up --build --detach --wait
 ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced `
   -BookingContainer (docker compose ps -q postgres) `
   -InventoryContainer (docker compose ps -q inventory-db)
-# Set these environment variables to the matching values chosen in .env.
+# Use the values chosen in .env.
 $env:CATALOG_OPERATOR_TOKEN = 'replace-catalog-operator-token'
 $env:INVENTORY_READ_TOKEN = 'replace-inventory-read-token'
-$env:REPORTING_READ_TOKEN = 'replace-reporting-read-token'
 ./.github/scripts/catalog-smoke.ps1
-./.github/scripts/checkout-smoke.ps1
-Invoke-RestMethod http://localhost:8084/api/v1/reports/occurrences `
-  -Headers @{ Authorization = "Bearer $env:REPORTING_READ_TOKEN" }
+./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
 ```
 
-For an existing `.env`, add missing settings from `.env.example` first. Data created
-before Inventory owned allocation needs the one-time
-[Inventory cutover](scripts/README.md#inventory-ownership-cutover) instead of activation.
-Browse the [event catalog](http://localhost:8080/api/v1/events). Demo: one concert,
-six seats, users `alice`/`bob`, password `demo-password`.
+Demo data: one concert with six seats, users `alice`/`bob`, password `demo-password`.
+Stop with `docker compose --profile app down` (data is kept).
 
-Add `-CancelAfterPurchase` to exercise Inventory release and the full refund flow.
-The smoke test otherwise books two seats; use `-SeatOffset 2` or `-SeatOffset 4` on later runs.
-Stop with `docker compose --profile app down`; stored data is preserved.
+## Tests
 
-## Verification
+With JDK 25, Node.js 24 and Docker running:
 
-With JDK 25, Node.js 24, PowerShell 7, `JAVA_HOME` set and Docker running, run `.\mvnw.cmd clean verify`
-(Linux/macOS: `./mvnw clean verify`). Tests use disposable databases and real
-PostgreSQL/Kafka, exercising races, retries, restarts, migrations and independent
-service processes. Compose data is preserved. After it,
-`.\mvnw.cmd -Psystem-tests -pl system-tests verify` runs the black-box system tests
-(about 5 minutes) and `-Pacceptance` the timed failure scenarios (about 16 minutes);
-see [testing](docs/SYSTEM_DESIGN.md#testing).
-[CI](.github/workflows/ci.yml) also runs the system tests, container smoke and Kafka ACL checks.
+```powershell
+.\mvnw.cmd clean verify                          # unit and integration tests
+.\mvnw.cmd -Psystem-tests -pl system-tests verify # black-box system tests, ~5 min
+.\mvnw.cmd -Pacceptance -pl system-tests verify   # timed failure drills, ~16 min
+```
+
+[CI](.github/workflows/ci.yml) also runs the container smokes, Kafka ACL checks and
+image scans.
 
 ## Documentation
 
-- [System design](docs/SYSTEM_DESIGN.md): ownership, workflows, Kafka delivery and recovery.
+- [System design](docs/SYSTEM_DESIGN.md): ownership, workflows, messaging and recovery.
 - [API reference](docs/api.md): endpoints, authentication and errors.
+- [Operations](scripts/README.md): repair, replay, offsets, upgrades and the cutover for
+  data from before Inventory owned allocation.
