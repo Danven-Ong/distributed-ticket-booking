@@ -522,8 +522,12 @@ receipts must carry their stream, which fences out previous service versions (se
 [upgrade](../scripts/README.md#messaging-retention-upgrade)).
 
 **Saga recovery.** Booking reconciles stalled operations with their original IDs:
-up to 24 status queries, then ACTION_REQUIRED. A missing response or NOT_FOUND never
-proves failure, so compensation needs a durable acceptance or definitive rejection.
+up to 24 status queries, then ACTION_REQUIRED. If that attention only records Booking
+giving up waiting, a later authoritative Payment answer (succeeded, declined or refunded,
+at least as new as the last one seen) clears it and the saga continues, for example after
+a lost result is restored; attention for an inconsistency stays until a person acts. A
+missing response or NOT_FOUND never proves failure, so compensation needs a durable
+acceptance or definitive rejection.
 Stale results cannot release replacement allocations, and only Payment reconciles
 provider uncertainty.
 

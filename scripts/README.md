@@ -157,8 +157,9 @@ working.
 4. Start the service. The partition resumes from the log start; its health returns UP.
 5. `messaging-quarantine.ps1 -Mode Parked` on the consumer, then per stream `Resend` (the
    producer still holds the original) or `AcknowledgeLost` (it does not), as described
-   under [parked streams](#message-repair). Settle by hand only what reconciliation leaves
-   unresolved (a Booking checkout in `ACTION_REQUIRED`).
+   under [parked streams](#message-repair). A Booking checkout that ran out of status
+   queries while its result was missing resumes by itself once the answer drains. Settle
+   by hand only what is still in `ACTION_REQUIRED` after that (an inconsistency).
 
 A group's offsets are kept by the broker for 30 days without a commit. Reset never
 touches another group, and never runs against a group that still has members.

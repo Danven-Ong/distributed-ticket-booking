@@ -138,7 +138,8 @@ class CheckoutRepository {
                                         r.getInt("poll_count"),
                                         r.getLong("generation"),
                                         r.getObject("payment_sent_at") != null,
-                                        r.getObject("refund_sent_at") != null))
+                                        r.getObject("refund_sent_at") != null,
+                                        r.getString("last_error")))
                 .optional();
     }
 
@@ -340,6 +341,21 @@ class CheckoutRepository {
         phase(request, "REFUND", true);
     }
 
+    /**
+     * Attention that only records Booking giving up waiting ({@link #BUDGET_EXHAUSTED} or
+     * {@link #STATUS_UNRESOLVED}), as opposed to an inconsistency. An authoritative Payment snapshot answers it.
+     */
+    static final String BUDGET_EXHAUSTED = "Booking payment coordination budget exhausted";
+
+    static final String STATUS_UNRESOLVED = "Payment status unresolved after %d queries";
+
+    /** @param request a waited-out request whose answer has now arrived; automated progress resumes */
+    void clearAttention(UUID request) {
+        jdbc.sql("UPDATE booking.payment_request SET action_required=FALSE,last_error=NULL WHERE id=:id")
+                .param("id", request)
+                .update();
+    }
+
     void attention(UUID request, String reason) {
         jdbc.sql("UPDATE booking.payment_request SET action_required=TRUE,last_error=:reason WHERE id=:id")
                 .param("reason", reason)
@@ -409,7 +425,16 @@ class CheckoutRepository {
             int polls,
             long generation,
             boolean paymentSent,
-            boolean refundSent) {
+            boolean refundSent,
+            String lastError) {
+        /** @return whether the request's attention only records that Booking stopped waiting for an answer */
+        boolean waitedOut() {
+            return attention
+                    && lastError != null
+                    && (lastError.equals(BUDGET_EXHAUSTED)
+                            || lastError.startsWith(STATUS_UNRESOLVED.substring(0, STATUS_UNRESOLVED.indexOf('%'))));
+        }
+
         CheckoutResponse.PaymentRequest view() {
             return new CheckoutResponse.PaymentRequest(
                     id, previous, payment, phase, status, version, observedAt, attention || paymentAttention, refund);
