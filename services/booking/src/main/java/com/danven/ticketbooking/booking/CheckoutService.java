@@ -3,6 +3,8 @@ package com.danven.ticketbooking.booking;
 import com.danven.ticketbooking.integrations.inventory.InventoryServiceClient;
 import com.danven.ticketbooking.messaging.MessageContracts.HoldView;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -19,6 +21,7 @@ import java.util.*;
  */
 @Service
 public class CheckoutService {
+    private static final Logger log = LoggerFactory.getLogger(CheckoutService.class);
     private final CheckoutRepository repository;
     private final HoldRepository holds;
     private final Duration budget;
@@ -226,12 +229,28 @@ public class CheckoutService {
         var initial = repository.request(null, id).orElseThrow();
         var row = repository.row(initial.checkout(), null, true).orElseThrow();
         var request = repository.request(row.id(), id).orElseThrow();
+        // Booking stopped waiting, but the answer has now arrived (for example a result restored after Kafka lost
+        // it): an authoritative outcome resumes the workflow. Attention for an inconsistency stays until a person acts.
+        boolean answered =
+                request.waitedOut()
+                        && result != null
+                        && Set.of("SUCCEEDED", "DECLINED", "REFUNDED").contains(result.status())
+                        && result.version() >= request.version();
         if (!row.current().equals(id)
                 || Set.of("DONE", "INVENTORY").contains(request.phase())
-                || request.attention()
+                || (request.attention() && !answered)
                 || request.generation() != work.generation()
                 || !request.phase().equals(work.phase())) {
             return;
+        }
+        if (answered) {
+            repository.clearAttention(id);
+            log.warn(
+                    "Payment answer arrived after Booking stopped waiting; resuming checkout={} status={} version={}",
+                    row.id(),
+                    result.status(),
+                    result.version());
+            request = repository.request(row.id(), id).orElseThrow();
         }
 
         if (deadlineRejected && request.phase().equals("HANDOFF") && request.payment() == null) {
@@ -293,7 +312,7 @@ public class CheckoutService {
         }
 
         if (Duration.between(request.phaseStarted(), holds.now()).compareTo(budget) >= 0) {
-            repository.attention(id, "Booking payment coordination budget exhausted");
+            repository.attention(id, CheckoutRepository.BUDGET_EXHAUSTED);
         } else {
             repository.backoff(
                     request, result == null ? "Payment observation unavailable" : "Payment observation pending");

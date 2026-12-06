@@ -14,6 +14,7 @@ import java.util.UUID;
 public class MessagingRepository {
     private final JdbcTemplate db;
     private final String[] deferredStreams;
+    private volatile Boolean lostSequenceTable;
 
     /**
      * @param db service-owned datasource access; messaging statements keep a five-second timeout
@@ -169,6 +170,30 @@ public class MessagingRepository {
                         aggregate,
                         sequence,
                         excluding));
+    }
+
+    /**
+     * @param source scoped source stream
+     * @param aggregate source aggregate
+     * @param sequence an already passed sequence
+     * @return whether an operator acknowledged this sequence as lost, so a copy arriving now must not be skipped as a
+     *     duplicate; false on a schema without acknowledgements
+     */
+    public boolean acknowledgedLost(String source, UUID aggregate, long sequence) {
+        Boolean table = lostSequenceTable;
+        if (table == null) {
+            table = db.queryForObject("SELECT to_regclass('messaging.lost_sequence') IS NOT NULL", Boolean.class);
+            lostSequenceTable = table;
+        }
+        return table
+                && Boolean.TRUE.equals(
+                        db.queryForObject(
+                                "SELECT EXISTS(SELECT 1 FROM messaging.lost_sequence WHERE producer=? AND aggregate_id=?"
+                                        + " AND sequence=? AND acknowledged_at IS NOT NULL)",
+                                Boolean.class,
+                                source,
+                                aggregate,
+                                sequence));
     }
 
     /**

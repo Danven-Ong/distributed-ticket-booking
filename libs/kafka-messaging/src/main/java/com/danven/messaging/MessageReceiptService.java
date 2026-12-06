@@ -48,7 +48,8 @@ public class MessageReceiptService {
      * counted on the stream as an expired duplicate, so a late re-send from a relay paused past its lease never
      * reapplies and is not mistaken for poison. A conflicting message at such a sequence is skipped the same way.
      * Sequences at or below the stream's legacy boundary keep receipts without a stream identity, which are never
-     * pruned, so an unknown message there is always a conflict.
+     * pruned, so an unknown message there is always a conflict. A copy of a sequence an operator acknowledged as lost
+     * is always a conflict too, whether or not receipt cleanup has passed it: it must stay visible, never be skipped.
      *
      * @param raw original bytes, fingerprinted to detect identity reuse
      * @param messageId validated message identity
@@ -56,8 +57,9 @@ public class MessageReceiptService {
      * @param aggregate source aggregate
      * @param sequence validated positive source sequence
      * @param effect domain work in the same transaction; its exceptions roll everything back
-     * @throws InvalidMessageException identity reused with different bytes, or a different message at an applied
-     *     sequence whose original receipt is still retained or predates stream identities
+     * @throws InvalidMessageException identity reused with different bytes, a different message at an applied
+     *     sequence whose original receipt is still retained or predates stream identities, or a late copy of a
+     *     sequence acknowledged lost
      * @throws SequenceGapException missing predecessor; retry without advancing the source offset
      */
     public void receive(byte[] raw, UUID messageId, String source, UUID aggregate, long sequence, Runnable effect) {
@@ -78,6 +80,9 @@ public class MessageReceiptService {
                                         messageId, hash, source, aggregate, sequence, position.sequence()));
                     }
                     if (sequence <= position.sequence()) {
+                        if (repository.acknowledgedLost(source, aggregate, sequence)) {
+                            throw new InvalidMessageException("Sequence was acknowledged lost");
+                        }
                         if (position.mayHavePrunedReceipt(sequence)
                                 && !repository.receiptExistsAt(source, aggregate, sequence, messageId)) {
                             if (REPLAYING.isBound()) {

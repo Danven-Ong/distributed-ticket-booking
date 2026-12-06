@@ -36,7 +36,7 @@ Write-Output 'Workflow topics: retention plus segment roll at most 14 days'
 
 $results = foreach ($target in $databases) {
     $positions = [long](Invoke-Sql $target ($target.receipts ? 'SELECT count(*) FROM messaging.stream_position' : 'SELECT 0'))
-    $outbox = [long](Invoke-Sql $target "WITH aged AS (UPDATE messaging.outbox SET published_at=published_at-interval '9 days' WHERE published_at IS NOT NULL RETURNING 1) SELECT count(*) FROM aged")
+    $outbox = [long](Invoke-Sql $target "WITH aged AS (UPDATE messaging.outbox SET published_at=published_at-interval '22 days' WHERE published_at IS NOT NULL RETURNING 1) SELECT count(*) FROM aged")
     $expected = @()
     if ($target.receipts) {
         $expected = @(Invoke-Sql $target 'SELECT producer||''|''||aggregate_id||''|''||max(sequence) FROM messaging.receipt WHERE producer IS NOT NULL GROUP BY producer,aggregate_id')
@@ -49,7 +49,7 @@ $results = foreach ($target in $databases) {
 
 $until = (Get-Date).AddSeconds($TimeoutSeconds)
 foreach ($r in $results) {
-    $left = "SELECT (SELECT count(*) FROM messaging.outbox WHERE published_at<now()-interval '8 days')" +
+    $left = "SELECT (SELECT count(*) FROM messaging.outbox WHERE published_at<now()-interval '21 days')" +
         ($r.target.receipts ? "+(SELECT count(*) FROM messaging.receipt WHERE producer IS NOT NULL AND processed_at<now()-interval '15 days')" : '')
     do { $remaining = [long](Invoke-Sql $r.target $left); if ($remaining) { Start-Sleep -Seconds 1 } } while ($remaining -and (Get-Date) -lt $until)
     if ($remaining) { throw "$($r.target.service): cleanup left $remaining expired row(s)" }

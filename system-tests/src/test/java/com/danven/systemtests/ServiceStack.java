@@ -72,7 +72,9 @@ final class ServiceStack implements AutoCloseable {
                     .env("KAFKA_SECURITY_PROTOCOL", "PLAINTEXT")
                     .arg("messaging.session-timeout-ms", "6000")
                     .arg("messaging.heartbeat-interval-ms", "1000")
-                    .arg("messaging.parking.gap-grace", gapGrace.toString());
+                    .arg("messaging.parking.gap-grace", gapGrace.toString())
+                    // A7 acknowledges a loss seconds after it parks; deployments keep the 15-minute default.
+                    .arg("messaging.lost-sequence.min-gap-age", "PT2S");
         }
     }
 

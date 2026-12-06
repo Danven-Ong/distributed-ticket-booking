@@ -526,6 +526,58 @@ class CheckoutIT {
         }
     }
 
+    @Test
+    void answerArrivingAfterBookingStoppedWaitingResumesButInconsistencyStaysSticky() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            fault("SUCCESS", 60000, false, false);
+            var c = tree(alice.create(hold(alice, 1), key()));
+            UUID checkout = id(c), request = requestId(c);
+            UUID payment = awaitAssigned(alice, checkout);
+            awaitProvider(payment, "PENDING");
+            var owned =
+                    jdbc.queryForMap("SELECT amount_minor,deadline FROM booking.checkout WHERE id=?", checkout);
+            var succeeded =
+                    new PaymentObservation(
+                            checkout,
+                            payment,
+                            null,
+                            ((Number) owned.get("amount_minor")).longValue(),
+                            "SGD",
+                            ((java.sql.Timestamp) owned.get("deadline")).toInstant(),
+                            "SUCCEEDED",
+                            999,
+                            false,
+                            null);
+            // An inconsistency is for a person: even an authoritative answer leaves it alone.
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=TRUE,last_error='Inconsistent payment version' WHERE id=?",
+                    request);
+            service.apply(service.work(request), succeeded, false);
+            assertThat(service.work(request).attention()).isTrue();
+            assertThat(alice.get(checkout).path("status").asText()).isEqualTo("ACTION_REQUIRED");
+            jdbc.update(
+                    "UPDATE booking.payment_request SET action_required=FALSE,last_error=NULL,poll_count=24,next_poll_at=clock_timestamp() WHERE id=?",
+                    request);
+            // Booking gives up after 24 unanswered queries, the way a lost Kafka result leaves it.
+            workflow.reconcile();
+            assertThat(service.work(request).attention()).isTrue();
+            assertThat(jdbc.queryForObject(
+                            "SELECT last_error FROM booking.payment_request WHERE id=?", String.class, request))
+                    .isEqualTo("Payment status unresolved after 24 queries");
+            // The answer then arrives (in production, a result restored after an acknowledged gap): no manual clear.
+            ledger.update("UPDATE simulator.payment SET complete_at=clock_timestamp() WHERE id=?", payment);
+            forceFinancialDue(payment);
+            awaitCheckout(alice, checkout, "CONFIRMED");
+            assertThat(paymentId(alice.get(checkout))).isEqualTo(payment);
+            assertThat(attempts(checkout)).isEqualTo(1);
+            assertThat(jdbc.queryForObject(
+                            "SELECT action_required OR last_error IS NOT NULL FROM booking.payment_request WHERE id=?",
+                            Boolean.class,
+                            request))
+                    .isFalse();
+        }
+    }
+
     /** Every committed checkout change stages its fact in the same transaction, so the newest fact always matches. */
     @AfterEach
     void factsMatchCheckouts() {

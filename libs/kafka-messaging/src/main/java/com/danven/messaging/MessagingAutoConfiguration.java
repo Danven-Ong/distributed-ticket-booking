@@ -250,7 +250,7 @@ public class MessagingAutoConfiguration {
                 parked,
                 tx,
                 new MessagingCleanupService.Settings(
-                        Duration.parse(env.getProperty("messaging.cleanup.outbox-retention", "P8D")),
+                        Duration.parse(env.getProperty("messaging.cleanup.outbox-retention", "P21D")),
                         Duration.parse(env.getProperty("messaging.cleanup.receipt-retention", "P15D")),
                         env.getProperty("messaging.cleanup.receipts", Boolean.class, true),
                         Duration.parse(env.getProperty("messaging.cleanup.resolved-quarantine-retention", "P30D")),
@@ -294,21 +294,24 @@ public class MessagingAutoConfiguration {
 
     /**
      * @param parking parking decisions and drain
-     * @return parked-message drain on the maintenance scheduler
+     * @param lostSequences operator acknowledgements of lost sequences
+     * @return acknowledgement decisions and parked-message drain on the maintenance scheduler
      */
     @Bean
-    public ParkedMessageWorker parkedMessageWorker(StreamParkingService parking) {
-        return new ParkedMessageWorker(parking);
+    public ParkedMessageWorker parkedMessageWorker(StreamParkingService parking, LostSequenceService lostSequences) {
+        return new ParkedMessageWorker(parking, lostSequences);
     }
 
     /**
      * @param outbox service-owned outbox
      * @param parking parked-stream counts
-     * @return periodic backlog, quarantine and parking logging
+     * @param lostSequences acknowledged-loss counts
+     * @return periodic backlog, quarantine, parking and acknowledged-loss logging
      */
     @Bean
-    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(OutboxStore outbox, StreamParkingService parking) {
-        return new MessagingDiagnosticsWorker(outbox, parking);
+    public MessagingDiagnosticsWorker messagingDiagnosticsWorker(
+            OutboxStore outbox, StreamParkingService parking, LostSequenceService lostSequences) {
+        return new MessagingDiagnosticsWorker(outbox, parking, lostSequences);
     }
 
     /** Registered only when the service has Spring Boot health support (Actuator). */

@@ -133,7 +133,7 @@ public class PaymentWorkflowService implements PaymentResultHandler {
             } else if (r.phase().equals("REFUND") && !r.refundSent()) {
                 commands.requestRefund(id);
             } else if (r.polls() > MAX_STATUS_QUERIES) {
-                checkouts.attention(id, "Payment status unresolved after " + MAX_STATUS_QUERIES + " queries");
+                checkouts.attention(id, CheckoutRepository.STATUS_UNRESOLVED.formatted(MAX_STATUS_QUERIES));
             } else {
                 commands.queryStatus(id);
             }

@@ -49,6 +49,30 @@ public class MessagingStoreAutoConfiguration {
     }
 
     /**
+     * @param db service datasource access
+     * @return lost-sequence request SQL
+     */
+    @Bean
+    public LostSequenceRepository lostSequenceRepository(JdbcTemplate db) {
+        return new LostSequenceRepository(db);
+    }
+
+    /**
+     * @param requests lost-sequence request SQL
+     * @param streams stream locks
+     * @param tx service transaction template
+     * @param env {@code messaging.lost-sequence.min-gap-age}
+     * @return operator acknowledgement of lost sequences; a loss may be acknowledged only once the stream's oldest
+     *     parked message has waited {@code messaging.lost-sequence.min-gap-age} (default {@code PT15M})
+     */
+    @Bean
+    public LostSequenceService lostSequenceService(
+            LostSequenceRepository requests, MessagingRepository streams, TransactionTemplate tx, Environment env) {
+        return new LostSequenceService(
+                requests, streams, tx, Duration.parse(env.getProperty("messaging.lost-sequence.min-gap-age", "PT15M")));
+    }
+
+    /**
      * @param env {@code messaging.crash-point}, {@code messaging.crash-point-topic}, {@code messaging.crash-point-marker}
      * @return the crash point armed for this process; {@code none} unless a system test configured one
      */

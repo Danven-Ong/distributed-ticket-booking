@@ -7,7 +7,7 @@
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
 | [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Read-only before/after evidence for the Payment driver cutover |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
-| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages; list or discard parked streams |
+| [messaging-quarantine.ps1](messaging-quarantine.ps1) | List, show, replay or resolve a service's quarantined messages; list parked streams, resend or acknowledge their missing sequence, or discard them |
 | [messaging-offsets.ps1](messaging-offsets.ps1) | Check consumer positions against retained data; acknowledge lost records for a refused partition |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
 
@@ -100,13 +100,37 @@ change nothing without `-Confirm`. It never edits stored bytes, offsets or strea
 4. Preserve message and operation IDs. Changed business intent needs a new operation.
 
 **Parked streams.** `-Mode Parked` lists streams waiting on a missing predecessor: the
-applied sequence, the sequence it waits for, parked count and oldest age. Find the
-missing message (usually a quarantined row with that sequence) and replay it; the parked
-messages then apply in order within a few seconds. If the missing message can never be
-applied (it was deleted from Kafka unread, or is beyond repair), the aggregate is stuck:
-settle it by hand (see step 1 under Consumer positions), then
-`-Mode DiscardParked -Source <s> -Aggregate <id> -Note "..." -Confirm`. Discarding never
-advances the stream, so messages arriving later for it keep parking.
+applied sequence, the sequence it waits for, parked count, oldest age, and where the
+missing sequence is (`Missing`, read from the producer's outbox) with the next step:
+
+| Missing | Meaning | Next |
+| --- | --- | --- |
+| `DRAINING` | The next sequence is itself parked | Nothing; it applies on the next pass |
+| `UNPUBLISHED` | The producer has not sent it yet | Wait; usually a quarantined row with that sequence: replay it |
+| `PUBLISHED` | Sent, but this consumer never got it (Kafka deleted it unread) | `-Mode Resend` |
+| `ABSENT` | Gone everywhere: Kafka and the producer's outbox (kept 21 days) | `-Mode AcknowledgeLost` |
+| `UNKNOWN` | Producer database unreachable, or the match is ambiguous | Wait; there is no override |
+
+- `-Mode Resend -Source <s> -Aggregate <id> -Confirm` marks the producer's original outbox
+  rows for the whole gap (the missing sequence up to the lowest parked one) unsent; its
+  relay sends the same bytes (same message IDs and sequences) again, the consumer applies
+  them as ordinary late messages and the parked messages drain. Nothing is skipped, and a
+  copy that was already applied is an exact duplicate. Run it after any
+  partition `Reset` (below), or the resent record waits behind the refused position.
+- `-Mode AcknowledgeLost -Source <s> -Aggregate <id> -Sequence <n> -AcknowledgeLoss
+  -Note "..." -Confirm` is only for `ABSENT`. It files a request that the consumer service
+  decides under the stream lock: it refuses unless the stream is exactly one short of
+  `<n>`, a later message is parked and none at `<n>`, the gap is older than 15 minutes
+  (`MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE`), and no unresolved quarantine row on the topic
+  could be `<n>`. Accepted, the stream moves past `<n>` and the parked messages apply
+  without it; the request row is the audit record. A refusal is printed; fix the cause and
+  run the mode again. One sequence per request: when Kafka lost several, `Parked` then
+  shows the next one, and you acknowledge it in turn. A copy of `<n>` arriving later is quarantined, never applied. If a
+  later message needed `<n>`'s effect it fails validation on its turn and moves to
+  quarantine, visibly.
+- `-Mode DiscardParked -Source <s> -Aggregate <id> -Note "..." -Confirm` closes a stream's
+  waiting messages after its aggregate was settled by hand. Discarding never advances the
+  stream, so messages arriving later for it keep parking.
 
 Replay recovers the quarantined record only. Parking keeps one blocked aggregate from
 holding its partition, but a partition blocked by something else (a database outage, an
@@ -124,17 +148,18 @@ health is DOWN while it holds such a partition paused; its other partitions keep
 working.
 
 1. Work out what was lost: the range is printed by Check and in the refusal log. A lost
-   workflow message leaves a permanent gap in its aggregate's stream: every later message
-   for that aggregate parks (`-Mode Parked`), and no tool advances a stream past a lost
-   sequence. Such an aggregate stays pending (a Booking checkout reaches `ACTION_REQUIRED`
-   after its status queries run out) and must be settled by hand against the provider and
-   Inventory. A tool to acknowledge a lost sequence is open work (finding F1, M4.4 stage 4
-   evidence).
+   workflow message leaves a gap in its aggregate's stream; every later message for that
+   aggregate parks. Steps 2-4 get the partition moving; step 5 settles those streams.
 2. Stop the service, so its group has no active members.
 3. `-Mode Reset -Group <g> -Topic <t> -Partition <n> -AcknowledgeLoss -Note "..."` prints
    the plan; add `-Confirm` to move that one partition to the log start. The script reads
    the committed offset back and fails unless it matches.
 4. Start the service. The partition resumes from the log start; its health returns UP.
+5. `messaging-quarantine.ps1 -Mode Parked` on the consumer, then per stream `Resend` (the
+   producer still holds the original) or `AcknowledgeLost` (it does not), as described
+   under [parked streams](#message-repair). A Booking checkout that ran out of status
+   queries while its result was missing resumes by itself once the answer drains. Settle
+   by hand only what is still in `ACTION_REQUIRED` after that (an inconsistency).
 
 A group's offsets are kept by the broker for 30 days without a commit. Reset never
 touches another group, and never runs against a group that still has members.
