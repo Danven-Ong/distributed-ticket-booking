@@ -22,14 +22,18 @@ import java.util.concurrent.TimeUnit;
 /**
  * A7: Kafka deletes a payment result while Booking is stopped. On restart Booking refuses that partition (nothing
  * skipped, overall health DOWN, readiness unaffected) and keeps the other partitions working. After the loss is
- * acknowledged by resetting the stopped group's partition to the log start, the partition is consumed again; the
- * checkout whose result was lost stays visibly pending, its later results parked behind the missing sequence.
+ * acknowledged by resetting the stopped group's partition to the log start, the partition is consumed again, and the
+ * checkout whose result was lost waits visibly, its later results parked behind the missing sequence. The operator then
+ * settles that stream (finding F1) one of two ways, as {@code messaging-quarantine.ps1} does: Resend, while Payment's
+ * outbox still holds the published original, or AcknowledgeLost, once outbox cleanup has deleted it. Either way the
+ * checkout confirms with one charge and nothing stays parked.
  */
 @Tag("fast")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OffsetGuardIT {
     static final String RESULTS = "payment.results.v1";
     static final String GROUP = "booking-payments-v1";
+    static final String SOURCE = "payment:checkout";
     ServiceStack stack;
     KafkaControl kafka;
 
@@ -40,7 +44,90 @@ class OffsetGuardIT {
     }
 
     @Test
-    void deletedResultIsRefusedThenRecoveredAfterAcknowledgement() throws Exception {
+    void deletedResultIsRefusedThenResentFromPaymentsOutbox() throws Exception {
+        var lost = loseResultAndResetPartition();
+        // What messaging-quarantine.ps1 -Mode Resend does: every published row in the gap is marked unsent, and
+        // Payment's relay sends the same bytes again.
+        int marked =
+                stack.db(Kind.PAYMENT)
+                        .update(
+                                "UPDATE messaging.outbox SET published_at=NULL,lease_id=NULL,lease_until=NULL WHERE"
+                                        + " topic=? AND aggregate_id=? AND sequence BETWEEN ? AND ? AND published_at IS"
+                                        + " NOT NULL",
+                                RESULTS,
+                                lost.checkout(),
+                                lost.sequence(),
+                                lost.lowestParked() - 1);
+        assertThat(marked).isEqualTo(lost.lowestParked() - lost.sequence());
+        settled(lost, "resent sequences " + lost.sequence() + ".." + (lost.lowestParked() - 1) + " from Payment's outbox");
+    }
+
+    @Test
+    void deletedResultIsRefusedThenAcknowledgedLostAfterOutboxCleanup() throws Exception {
+        var lost = loseResultAndResetPartition();
+        // Outbox cleanup has deleted the originals: each loss is acknowledged in turn, as messaging-quarantine.ps1
+        // -Mode AcknowledgeLost files it, and Booking's worker decides it under the stream lock.
+        stack.db(Kind.PAYMENT)
+                .update(
+                        "DELETE FROM messaging.outbox WHERE topic=? AND aggregate_id=? AND sequence BETWEEN ? AND ?",
+                        RESULTS,
+                        lost.checkout(),
+                        lost.sequence(),
+                        lost.lowestParked() - 1);
+        Waits.until(
+                Duration.ofSeconds(10),
+                "gap older than the stack's 2 s minimum age",
+                () -> stack.db(Kind.BOOKING)
+                        .queryForObject(
+                                "SELECT min(parked_at)<clock_timestamp()-interval '3 seconds' FROM"
+                                        + " messaging.parked_message WHERE aggregate_id=? AND state='PARKED'",
+                                Boolean.class,
+                                lost.checkout()));
+        for (long sequence = lost.sequence(); sequence < lost.lowestParked(); sequence++) {
+            long n = sequence;
+            stack.db(Kind.BOOKING)
+                    .update(
+                            "INSERT INTO messaging.lost_sequence(producer,aggregate_id,sequence,topic,note) VALUES"
+                                    + " (?,?,?,?,'A7: deleted from Kafka unread and from the outbox')",
+                            SOURCE,
+                            lost.checkout(),
+                            n,
+                            RESULTS);
+            Waits.until(
+                    Duration.ofSeconds(30),
+                    "sequence " + n + " decided",
+                    () -> stack.db(Kind.BOOKING)
+                            .queryForObject(
+                                    "SELECT acknowledged_at IS NOT NULL OR refusal IS NOT NULL FROM"
+                                            + " messaging.lost_sequence WHERE aggregate_id=? AND sequence=?",
+                                    Boolean.class,
+                                    lost.checkout(),
+                                    n));
+            assertThat(stack.db(Kind.BOOKING)
+                            .queryForObject(
+                                    "SELECT COALESCE(refusal,'acknowledged') FROM messaging.lost_sequence WHERE"
+                                            + " aggregate_id=? AND sequence=?",
+                                    String.class,
+                                    lost.checkout(),
+                                    n))
+                    .isEqualTo("acknowledged");
+        }
+        settled(lost, "acknowledged sequences " + lost.sequence() + ".." + (lost.lowestParked() - 1)
+                + " lost after outbox cleanup, one request each");
+    }
+
+    /**
+     * A checkout whose payment result Kafka deleted unread, after the partition was reset and its later results parked.
+     *
+     * @param checkout the checkout
+     * @param username its customer
+     * @param sequence the first lost result's sequence in Booking's {@code payment:checkout} stream
+     * @param lowestParked the lowest parked sequence: Kafka lost every result from {@code sequence} up to it
+     * @param narrative what happened so far, for the acceptance log
+     */
+    record Lost(UUID checkout, String username, long sequence, long lowestParked, String narrative) {}
+
+    private Lost loseResultAndResetPartition() throws Exception {
         stack.ensureRunning();
         UUID occurrence = stack.seedOccurrence(4);
         String username = stack.seedCustomers(1).getFirst();
@@ -104,26 +191,68 @@ class OffsetGuardIT {
                 () -> kafka.committed(GROUP, RESULTS).getOrDefault(partition, 0L) > logStart);
         // The lost result was sequence N of this checkout's payment-result stream. Payment's answers to Booking's
         // status queries are N+1, N+2...: they park behind the missing N, visibly, instead of applying out of order.
-        // No operator tool advances a stream past a lost sequence (finding F1, recorded in the evidence).
-        Waits.until(
-                Duration.ofSeconds(30),
-                "later results for the lost checkout parked",
-                () -> stack.db(Kind.BOOKING)
-                                .queryForObject(
-                                        "SELECT count(*) FROM messaging.parked_message WHERE aggregate_id=? AND"
-                                                + " state='PARKED'",
-                                        Long.class,
-                                        checkout)
-                        > 0);
+        Waits.until(Duration.ofSeconds(30), "later results for the lost checkout parked", () -> parked(checkout) > 0);
         customer = new CustomerClient(stack.service(Kind.BOOKING).base()).login(username);
         assertThat(customer.checkout(checkout).get("status").asString())
                 .as("still pending: not skipped, not guessed")
                 .isEqualTo("PAYMENT_PENDING");
+
+        long sequence =
+                stack.db(Kind.BOOKING)
+                                .queryForObject(
+                                        "SELECT sequence FROM messaging.stream_position WHERE producer=? AND aggregate_id=?",
+                                        Long.class,
+                                        SOURCE,
+                                        checkout)
+                        + 1;
+        long lowest =
+                stack.db(Kind.BOOKING)
+                        .queryForObject(
+                                "SELECT min(sequence) FROM messaging.parked_message WHERE aggregate_id=? AND state='PARKED'",
+                                Long.class,
+                                checkout);
+        var outbox = new DatabaseOracle(stack).outbox(Kind.PAYMENT, RESULTS, checkout);
+        var originals =
+                outbox.stream()
+                        .filter(row -> {
+                            long n = ((Number) row.get("sequence")).longValue();
+                            return n >= sequence && n < lowest && Boolean.TRUE.equals(row.get("published"));
+                        })
+                        .toList();
+        assertThat(originals).as("Payment's outbox still holds every lost result").hasSize((int) (lowest - sequence));
+        return new Lost(
+                checkout,
+                username,
+                sequence,
+                lowest,
+                "partition " + partition + " refused after records " + saved + ".." + (end - 1)
+                        + " were deleted; health DOWN, readiness UP, other partitions working; reset to " + logStart
+                        + " resumed the partition; the lost checkout's later results parked behind sequences " + sequence
+                        + ".." + (lowest - 1));
+    }
+
+    /** The parked results drain, the checkout confirms with one charge, and nothing is left parked. */
+    private void settled(Lost lost, String repair) throws Exception {
+        Waits.until(Duration.ofSeconds(60), "parked results drained", () -> parked(lost.checkout()) == 0);
+        var customer = new CustomerClient(stack.service(Kind.BOOKING).base()).login(lost.username());
+        assertThat(Journeys.awaitTerminal(customer, lost.checkout(), Duration.ofSeconds(60)).get("status").asString())
+                .isEqualTo("CONFIRMED");
+        assertThat(stack.db(Kind.PAYMENT)
+                        .queryForObject(
+                                "SELECT count(*) FROM payment.attempt WHERE checkout_id=?", Long.class, lost.checkout()))
+                .as("one payment attempt")
+                .isEqualTo(1);
         assertThat(new DatabaseOracle(stack).duplicates()).isEmpty();
-        AcceptanceLog.line("A7", "partition " + partition + " refused after records " + saved + ".." + (end - 1)
-                + " were deleted; health DOWN, readiness UP, other partitions working; reset to " + logStart
-                + " resumed the partition; the lost checkout's later results park (finding F1: no tool advances a"
-                + " stream past a lost sequence)");
+        AcceptanceLog.line("A7", lost.narrative() + "; " + repair + ": parked results drained, checkout CONFIRMED,"
+                + " one charge");
+    }
+
+    private long parked(UUID checkout) {
+        return stack.db(Kind.BOOKING)
+                .queryForObject(
+                        "SELECT count(*) FROM messaging.parked_message WHERE aggregate_id=? AND state='PARKED'",
+                        Long.class,
+                        checkout);
     }
 
     /** A purchase whose result lands on another partition still completes while one partition is refused. */
