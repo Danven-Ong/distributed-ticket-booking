@@ -468,6 +468,17 @@ is skipped. A parked message holds no receipt until it is applied; one that fail
 validation on its turn moves to quarantine and its stream keeps waiting. Errors that are
 not gaps (a database outage, an unexpected exception) still retry at the offset.
 
+**Lost sequences.** A message Kafka deleted before its consumer read it leaves a gap no
+replay can fill. The operator tooling checks the producer's outbox: if it still holds the
+original, marking that row unsent makes the relay send the same bytes again, and the
+stream drains as for any late message. Only when the original is gone everywhere may an
+operator file a `messaging.lost_sequence` request; the consumer decides it under the
+stream lock (position exactly one short, a later message parked, gap older than 15
+minutes, no unresolved quarantine row that could be the message) and moves the stream
+past that one sequence. A copy of an acknowledged sequence arriving later is quarantined,
+before and after receipt cleanup. See
+[parked streams](../scripts/README.md#message-repair).
+
 **Start positions.** Consumers never choose where to start (`auto.offset.reset=none`);
 `ConsumerPositionGuard` decides on every assignment, ahead of Spring's own handling,
 using `messaging.consumer_start`. A partition with neither a committed offset nor a
@@ -487,7 +498,7 @@ bounded batches (every 10 minutes by default):
 
 | Data | Kept | Why |
 | --- | --- | --- |
-| Published outbox rows | 8 days after publication | The relay only waits on unpublished predecessors; published rows are forensics |
+| Published outbox rows | 21 days after publication | A workflow record can live about 14 days in Kafka; the outbox copy stays 7 days longer so a record deleted unread can be resent |
 | Receipts | 15 days after processing | Workflow topics keep 7 days and roll segments every 7, so Kafka can redeliver a record for about 14 days |
 | Receipts from before V13/V3/V4 | Forever | They carry no stream, so cleanup cannot account for them; a finite set |
 | Stream positions, outgoing sequences | Forever | They stop an old sequence from applying again; one row per aggregate |
@@ -496,6 +507,7 @@ bounded batches (every 10 minutes by default):
 | Resolved quarantine rows | 30 days after resolution (Reporting: forever) | Unresolved rows are never deleted; a Reporting rebuild would re-quarantine a pruned poison fact as new |
 | Applied or discarded parked rows | 30 days after resolution | Waiting rows are never deleted; they are the only copy once Kafka expires the record |
 | Consumer start records | Forever | One row per group and partition; they tell a new partition from one whose position was lost |
+| Lost-sequence requests | Forever | The audit record of each acknowledged loss; a late copy of that sequence is quarantined at any age |
 | Committed consumer offsets (broker) | 30 days without a commit | Longer than any record lives, so an idle group's position never expires before its unread data |
 
 No receipt window can outlast a relay that paused past its lease and re-sends later.
@@ -532,7 +544,8 @@ it starts the five built jars as processes against one PostgreSQL and one Kafka
 container, drives them over HTTP and checks them against each service's own database.
 `-Psystem-tests` runs the fast suite (about 5 minutes, in CI): a crash at each of four
 messaging crash points, quarantine replay draining a parked stream, a consumer refusing
-a partition whose unread records were deleted, and a Reporting outage. Crash points
+a partition whose unread records were deleted (then the lost stream resent or
+acknowledged), and a Reporting outage. Crash points
 (`messaging.crash-point`) and the test defect (`messaging.reject-key`) are inert unless
 set; no deployment sets them.
 
@@ -550,7 +563,7 @@ laptop, service heaps 256 MB, three runs each (worst of three shown):
 | A4 120 checkouts in 20 s, 20 cancelled, 3 already reconciling | All terminal within 120 s of the last submission | All terminal by 55.0 s; p50 43.2 s, p95 52.8 s; Booking outbox peak 352 (oldest 50.2 s); drained 0.6 s after |
 | A6 Reporting after A4, then offline rebuild | Equal to Booking and Payment before and after | Exact (103 confirmed, 20 cancelled, captured and refunded amounts); FRESH 5.0 s after the rebuild restart |
 | A5 quarantined command, parked successors, replay (fast suite) | Unrelated traffic within grace + 10 s; replay drains in order | Unrelated checkout applied in 29 ms; replay drained the parked successors in sequence |
-| A7 records deleted unread (fast suite) | Partition refused, health DOWN, others flow; reset resumes | As targeted; the lost checkout stays pending (see below) |
+| A7 records deleted unread (fast suite), two variants | Partition refused, health DOWN, others flow; reset resumes; the lost stream is settled by Resend or AcknowledgeLost | As targeted; Kafka lost two results of the checkout; resending them from Payment's outbox, or (outbox cleaned) acknowledging each lost, drained the parked results: CONFIRMED, one charge |
 
 No run found a duplicate allocation, charge, refund or receipt.
 
@@ -558,6 +571,6 @@ Inventory refuses a hold command older than 28 seconds, so outages longer than t
 reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.
 Booking's relay is the slowest publisher (14-17 records/s on this machine), so under a
 burst its outbox, not Kafka or the consumers, sets latency. A workflow message Kafka
-deletes unread leaves its aggregate's later messages parked; no tool yet advances a
-stream past a lost sequence, so such an aggregate is settled by hand
+deletes unread leaves its aggregate's later messages parked until an operator resends it
+from the producer's outbox or, once that copy is gone too, acknowledges it lost
 ([consumer positions](../scripts/README.md#consumer-positions)).

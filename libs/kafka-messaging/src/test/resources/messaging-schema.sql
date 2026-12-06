@@ -61,3 +61,13 @@ CREATE TABLE messaging.consumer_start (
  recorded_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
  PRIMARY KEY(group_id,topic,partition_id)
 );
+
+-- Acknowledged lost sequences (V16/V6/V7 in the services).
+CREATE TABLE messaging.lost_sequence (
+ producer TEXT NOT NULL, aggregate_id UUID NOT NULL, sequence BIGINT NOT NULL CHECK (sequence>0),
+ topic TEXT NOT NULL, note VARCHAR(200) NOT NULL CHECK (length(note)>0),
+ requested_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), acknowledged_at TIMESTAMPTZ, refusal VARCHAR(200),
+ PRIMARY KEY(producer,aggregate_id,sequence),
+ CONSTRAINT lost_sequence_one_outcome CHECK (acknowledged_at IS NULL OR refusal IS NULL)
+);
+CREATE INDEX lost_sequence_pending ON messaging.lost_sequence(requested_at) WHERE acknowledged_at IS NULL AND refusal IS NULL;

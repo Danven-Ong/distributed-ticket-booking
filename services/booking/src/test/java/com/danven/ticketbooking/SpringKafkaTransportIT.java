@@ -370,6 +370,70 @@ class SpringKafkaTransportIT {
                 .isEqualTo(3);
     }
 
+    /**
+     * Finding F1's lossless repair: Kafka lost sequence 2, but the producer's outbox still holds it as published.
+     * Marking that row unsent (what {@code messaging-quarantine.ps1 -Mode Resend} does) makes the relay send the same
+     * bytes again; the consumer applies it as a late message and the parked successor drains. A second resend of an
+     * applied message is an exact duplicate. This context's own outbox stands in for the producer's.
+     */
+    @Test
+    void resendingAPublishedOriginalFillsTheGapAndASecondResendIsAnExactDuplicate() throws Exception {
+        UUID aggregate = UUID.randomUUID();
+        var lost = message(aggregate, 2);
+        tx.executeWithoutResult(
+                s ->
+                        context.getBean(MessagingRepository.class)
+                                .enqueue(
+                                        lost.messageId(),
+                                        "occurrence",
+                                        aggregate,
+                                        2,
+                                        topic,
+                                        json.writeValueAsString(lost)));
+        db.update("UPDATE messaging.outbox SET published_at=clock_timestamp() WHERE id=?", lost.messageId());
+        send(message(aggregate, 1), 1);
+        send(message(aggregate, 3), 1);
+        await(() -> effects(aggregate) == 1 && parked(aggregate, "PARKED") == 1);
+
+        resend(lost.messageId());
+        await(() -> effects(aggregate) == 3 && parked(aggregate, "APPLIED") == 1);
+        assertThat(published(lost.messageId())).isTrue();
+
+        long before = committed(partitionOf(lost.messageId()));
+        resend(lost.messageId());
+        await(() -> published(lost.messageId()) && committed(partitionOf(lost.messageId())) > before);
+        assertThat(effects(aggregate)).as("the second copy is an exact duplicate").isEqualTo(3);
+        assertThat(
+                        db.queryForObject(
+                                "SELECT count(*) FROM messaging.receipt WHERE message_id=?",
+                                Integer.class,
+                                lost.messageId()))
+                .isEqualTo(1);
+    }
+
+    void resend(UUID outboxId) {
+        assertThat(
+                        db.update(
+                                "UPDATE messaging.outbox SET published_at=NULL,lease_id=NULL,lease_until=NULL WHERE id=?"
+                                        + " AND published_at IS NOT NULL",
+                                outboxId))
+                .isEqualTo(1);
+    }
+
+    boolean published(UUID outboxId) {
+        return db.queryForObject(
+                "SELECT published_at IS NOT NULL FROM messaging.outbox WHERE id=?", Boolean.class, outboxId);
+    }
+
+    /** @return the partition Kafka's default partitioner picks for the relay's record (keyed by aggregate) */
+    int partitionOf(UUID messageId) {
+        String key =
+                db.queryForObject("SELECT aggregate_id::text FROM messaging.outbox WHERE id=?", String.class, messageId);
+        return org.apache.kafka.common.utils.Utils.toPositive(
+                        org.apache.kafka.common.utils.Utils.murmur2(key.getBytes(StandardCharsets.UTF_8)))
+                % 3;
+    }
+
     int parked(UUID aggregate, String state) {
         return db.queryForObject(
                 "SELECT count(*) FROM messaging.parked_message WHERE aggregate_id=? AND state=?",
