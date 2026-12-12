@@ -236,7 +236,20 @@ public class InventoryWorkflowService implements MessageHandler {
     /** Bounded durable status queries never create another intended allocation or authorize compensation. */
     @Transactional(timeout = 10)
     public void reconcile() {
-        for (var id : operations.due()) {
+        reconcile(() -> {});
+    }
+
+    /**
+     * @param onWork called once when operations are due, before the first is handled; the worker's pass span starts here
+     * @see #reconcile()
+     */
+    @Transactional(timeout = 10)
+    public void reconcile(Runnable onWork) {
+        var due = operations.due();
+        if (!due.isEmpty()) {
+            onWork.run();
+        }
+        for (var id : due) {
             var op = operations.get(id, true).orElseThrow();
             if (op.queries() >= 24) {
                 operations.attention(id);

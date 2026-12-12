@@ -1,5 +1,7 @@
 package com.danven.inventory.allocation;
 
+import com.danven.messaging.MessageTracing;
+
 import org.springframework.scheduling.annotation.*;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -9,9 +11,11 @@ import org.springframework.transaction.annotation.Transactional;
 @EnableScheduling
 public class HoldExpiryWorker {
     private final HoldRepository holds;
+    private final MessageTracing tracing;
 
-    public HoldExpiryWorker(HoldRepository holds) {
+    public HoldExpiryWorker(HoldRepository holds, MessageTracing tracing) {
         this.holds = holds;
+        this.tracing = tracing;
     }
 
     @Scheduled(fixedDelayString = "${inventory.expiry-delay-ms:1000}")
@@ -21,9 +25,21 @@ public class HoldExpiryWorker {
             return;
         }
         holds.limits();
-        for (var id : holds.expired()) {
-            holds.lockMembership(id);
-            holds.release(id, holds.now());
+        var expired = holds.expired();
+        if (expired.isEmpty()) {
+            return;
+        }
+        try (var run = tracing.workerRun("HoldExpiryWorker")) {
+            run.begin();
+            try {
+                for (var id : expired) {
+                    holds.lockMembership(id);
+                    holds.release(id, holds.now());
+                }
+            } catch (RuntimeException failure) {
+                run.failed(failure);
+                throw failure;
+            }
         }
     }
 }

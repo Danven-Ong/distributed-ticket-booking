@@ -155,13 +155,18 @@ public class MessagingMaintenanceRepository {
     public Optional<QuarantinedRecord> claimReplay() {
         return db.query(
                         """
-                        SELECT topic,partition_id,offset_id,record_key,raw_body FROM messaging.quarantine
+                        SELECT topic,partition_id,offset_id,record_key,raw_body,trace_parent FROM messaging.quarantine
                         WHERE replay_requested_at IS NOT NULL AND resolved_at IS NULL
                         ORDER BY replay_requested_at,topic,partition_id,offset_id LIMIT 1 FOR UPDATE SKIP LOCKED
                         """,
                         (r, n) ->
                                 new QuarantinedRecord(
-                                        r.getString(1), r.getInt(2), r.getLong(3), r.getString(4), r.getBytes(5)))
+                                        r.getString(1),
+                                        r.getInt(2),
+                                        r.getLong(3),
+                                        r.getString(4),
+                                        r.getBytes(5),
+                                        r.getString(6)))
                 .stream()
                 .findFirst();
     }
@@ -218,8 +223,15 @@ public class MessagingMaintenanceRepository {
      * @param offset source offset
      * @param key original Kafka key, null for rows quarantined before keys were stored
      * @param raw original bytes
+     * @param traceParent context of the span that quarantined it, or null
      */
-    public record QuarantinedRecord(String topic, int partition, long offset, String key, byte[] raw) {}
+    public record QuarantinedRecord(
+            String topic, int partition, long offset, String key, byte[] raw, String traceParent) {
+        /** A quarantined record without trace context. */
+        public QuarantinedRecord(String topic, int partition, long offset, String key, byte[] raw) {
+            this(topic, partition, offset, key, raw, null);
+        }
+    }
 
     /**
      * Highest pruned receipt sequence of one stream in one batch.

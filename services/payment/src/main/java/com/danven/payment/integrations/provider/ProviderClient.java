@@ -4,6 +4,10 @@ import com.danven.payment.PaymentView;
 import com.danven.payment.PaymentWork;
 import com.danven.payment.ProviderObservation;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.java11.instrument.binder.jdk.MicrometerHttpClient;
+import io.micrometer.observation.ObservationRegistry;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -18,15 +22,31 @@ import java.util.*;
 /** The only production component allowed to contact the provider simulator. */
 @Component
 public class ProviderClient implements AutoCloseable {
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    /** The JDK client that owns connections and threads; closed on shutdown. */
+    private final HttpClient transport;
+    /** Observing wrapper calls go through; it does not close {@link #transport}. */
+    private final HttpClient client;
     private final ObjectMapper json;
     private final URI base;
     private final String token;
 
+    /**
+     * @param json service serializer
+     * @param base provider base URL
+     * @param token provider credential
+     * @param meters service meter registry
+     * @param observations service observation registry; each provider call gets one CLIENT span
+     */
     public ProviderClient(
             ObjectMapper json,
             @Value("${payment.provider-url}") URI base,
-            @Value("${payment.provider-token}") String token) {
+            @Value("${payment.provider-token}") String token,
+            MeterRegistry meters,
+            ObservationRegistry observations) {
+        this.transport = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+        this.client = MicrometerHttpClient.instrumentationBuilder(transport, meters)
+                .observationRegistry(observations)
+                .build();
         this.json = json;
         this.base = base;
         this.token = token;
@@ -108,6 +128,7 @@ public class ProviderClient implements AutoCloseable {
 
     @Override
     public void close() {
-        client.close();
+        // MicrometerHttpClient does not delegate close(); closing it alone would leave the JDK client running.
+        transport.close();
     }
 }

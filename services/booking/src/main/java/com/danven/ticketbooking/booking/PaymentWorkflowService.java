@@ -123,7 +123,21 @@ public class PaymentWorkflowService implements PaymentResultHandler {
      */
     @Transactional(timeout = 10)
     public void reconcile() {
-        for (UUID id : checkouts.claim()) {
+        reconcile(() -> {});
+    }
+
+    /**
+     * @param onWork called once when checkouts are claimed, before the first is handled; the worker's pass span starts
+     *     here
+     * @see #reconcile()
+     */
+    @Transactional(timeout = 10)
+    public void reconcile(Runnable onWork) {
+        var claimed = checkouts.claim();
+        if (!claimed.isEmpty()) {
+            onWork.run();
+        }
+        for (UUID id : claimed) {
             var r = checkouts.request(null, id).orElseThrow();
             if (r.attention() || Set.of("DONE", "INVENTORY").contains(r.phase())) {
                 continue;

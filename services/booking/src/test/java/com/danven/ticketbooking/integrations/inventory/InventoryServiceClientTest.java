@@ -68,4 +68,21 @@ class InventoryServiceClientTest {
                 .isInstanceOfSatisfying(
                         ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(status));
     }
+
+    @Test
+    void closingTheInstrumentedClientStopsTheUnderlyingJdkClient() throws Exception {
+        var client = new InventoryServiceClient(
+                new ObjectMapper(),
+                URI.create("http://localhost:1"),
+                "test-read-token",
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+                io.micrometer.observation.ObservationRegistry.create());
+        var field = InventoryServiceClient.class.getDeclaredField("transport");
+        field.setAccessible(true);
+        var transport = (java.net.http.HttpClient) field.get(client);
+
+        client.close();
+
+        assertThat(transport.isTerminated()).as("the JDK client is shut down, not only its observing wrapper").isTrue();
+    }
 }

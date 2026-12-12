@@ -2,6 +2,11 @@ package com.danven.ticketbooking.integrations.inventory;
 
 import com.danven.ticketbooking.messaging.MessageContracts.HoldView;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.java11.instrument.binder.jdk.MicrometerHttpClient;
+import io.micrometer.observation.ObservationRegistry;
+
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -20,7 +25,10 @@ import java.util.UUID;
 /** Authenticated HTTP reads only; all Inventory mutations use durable Kafka commands. */
 @Component
 public class InventoryServiceClient implements AutoCloseable {
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
+    /** The JDK client that owns connections and threads; closed on shutdown. */
+    private final HttpClient transport;
+    /** What reads send through: the transport itself, or an observing wrapper that does not close it. */
+    private final HttpClient http;
     private final ObjectMapper json;
     private final URI base;
     private final String token;
@@ -29,9 +37,46 @@ public class InventoryServiceClient implements AutoCloseable {
             ObjectMapper json,
             @Value("${inventory.url:http://localhost:8083}") URI base,
             @Value("${inventory.read-token:}") String token) {
+        this(json, base, token, plainClient(), null, null);
+    }
+
+    /**
+     * @param json service serializer
+     * @param base Inventory base URL
+     * @param token read credential
+     * @param meters service meter registry
+     * @param observations service observation registry; each read gets one CLIENT span and propagates its context
+     */
+    @Autowired
+    public InventoryServiceClient(
+            ObjectMapper json,
+            @Value("${inventory.url:http://localhost:8083}") URI base,
+            @Value("${inventory.read-token:}") String token,
+            MeterRegistry meters,
+            ObservationRegistry observations) {
+        this(json, base, token, plainClient(), meters, observations);
+    }
+
+    private InventoryServiceClient(
+            ObjectMapper json,
+            URI base,
+            String token,
+            HttpClient transport,
+            MeterRegistry meters,
+            ObservationRegistry observations) {
+        this.transport = transport;
+        this.http = meters == null
+                ? transport
+                : MicrometerHttpClient.instrumentationBuilder(transport, meters)
+                        .observationRegistry(observations)
+                        .build();
         this.json = json;
         this.base = base;
         this.token = token;
+    }
+
+    private static HttpClient plainClient() {
+        return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
     }
 
     /**
@@ -133,6 +178,7 @@ public class InventoryServiceClient implements AutoCloseable {
 
     @Override
     public void close() {
-        http.close();
+        // MicrometerHttpClient does not delegate close(); closing it alone would leave the JDK client running.
+        transport.close();
     }
 }

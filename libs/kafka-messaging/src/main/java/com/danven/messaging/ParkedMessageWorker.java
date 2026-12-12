@@ -15,14 +15,25 @@ public class ParkedMessageWorker {
     private static final int MAX_LOST_SEQUENCE_REQUESTS = 20;
     private final StreamParkingService parking;
     private final LostSequenceService lostSequences;
+    private final MessageTracing tracing;
 
     /**
      * @param parking parking decisions and drain
      * @param lostSequences operator acknowledgements of lost sequences
      */
     public ParkedMessageWorker(StreamParkingService parking, LostSequenceService lostSequences) {
+        this(parking, lostSequences, MessageTracing.noop());
+    }
+
+    /**
+     * @param parking parking decisions and drain
+     * @param lostSequences operator acknowledgements of lost sequences
+     * @param tracing a run that decided a request or found a ready stream, or failed, is traced
+     */
+    public ParkedMessageWorker(StreamParkingService parking, LostSequenceService lostSequences, MessageTracing tracing) {
         this.parking = parking;
         this.lostSequences = lostSequences;
+        this.tracing = tracing;
     }
 
     /**
@@ -34,15 +45,19 @@ public class ParkedMessageWorker {
             fixedDelayString = "${messaging.parking.drain-interval:PT2S}",
             scheduler = "messagingMaintenanceScheduler")
     public void drain() {
-        try {
-            lostSequences.acknowledgeRequested(MAX_LOST_SEQUENCE_REQUESTS);
-        } catch (RuntimeException failure) {
-            log.warn("Lost-sequence requests deferred error={}", failure.getClass().getSimpleName());
-        }
-        try {
-            parking.drain(MAX_STREAMS_PER_RUN);
-        } catch (RuntimeException failure) {
-            log.warn("Parked message drain deferred error={}", failure.getClass().getSimpleName());
+        try (var run = tracing.workerRun("ParkedMessageWorker")) {
+            try {
+                lostSequences.acknowledgeRequested(MAX_LOST_SEQUENCE_REQUESTS, run::begin);
+            } catch (RuntimeException failure) {
+                run.failed(failure);
+                log.warn("Lost-sequence requests deferred error={}", failure.getClass().getSimpleName());
+            }
+            try {
+                parking.drain(MAX_STREAMS_PER_RUN, run::begin);
+            } catch (RuntimeException failure) {
+                run.failed(failure);
+                log.warn("Parked message drain deferred error={}", failure.getClass().getSimpleName());
+            }
         }
     }
 }

@@ -22,6 +22,36 @@ server:
     include-message: never
     include-stacktrace: never
 management:
+  # Tracing (M5.1). Spans, propagation and the trace context stored with messages exist whatever the export setting;
+  # spans leave the process over OTLP only when OTEL_EXPORT_ENABLED=true (Compose profile "observability"). The export queue and timeouts
+  # are bounded and drop on overflow, so telemetry never blocks or slows business work. Baggage is not propagated.
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    export:
+      # Only the OTLP exporter is switched; management.tracing.export.enabled would also stop propagation.
+      otlp:
+        enabled: ${OTEL_EXPORT_ENABLED:false}
+    baggage:
+      enabled: false
+  opentelemetry:
+    tracing:
+      export:
+        max-queue-size: 2048
+        timeout: 5s
+        otlp:
+          endpoint: ${OTEL_TRACES_ENDPOINT:http://otel-collector:4318/v1/traces}
+          connect-timeout: 1s
+          timeout: 2s
+  # Metrics are scraped by Prometheus and logs are read from container output, never pushed over OTLP.
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  logging:
+    export:
+      otlp:
+        enabled: false
   endpoints:
     web:
       exposure:

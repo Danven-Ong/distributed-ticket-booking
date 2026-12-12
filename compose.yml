@@ -32,6 +32,8 @@ services:
       context: .
       dockerfile: services/booking/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
       SPRING_PROFILES_ACTIVE: demo
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ticket_booking}
       DB_USER: ${POSTGRES_USER:-ticket_booking}
@@ -120,6 +122,8 @@ services:
       context: .
       dockerfile: services/payment/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
       PAYMENT_DB_URL: jdbc:postgresql://payment-db:5432/payment
       PAYMENT_DB_USER: payment
       PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
@@ -230,6 +234,8 @@ services:
       context: .
       dockerfile: services/inventory/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
       INVENTORY_DB_URL: jdbc:postgresql://inventory-db:5432/inventory
       INVENTORY_DB_USER: inventory
       INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD}
@@ -278,6 +284,8 @@ services:
       context: .
       dockerfile: services/reporting/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
       REPORTING_DB_URL: jdbc:postgresql://reporting-db:5432/reporting
       REPORTING_DB_USER: reporting
       REPORTING_DB_PASSWORD: ${REPORTING_DB_PASSWORD:?Set REPORTING_DB_PASSWORD}

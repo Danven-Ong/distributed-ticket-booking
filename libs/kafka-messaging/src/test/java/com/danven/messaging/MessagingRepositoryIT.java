@@ -3,6 +3,7 @@ package com.danven.messaging;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -230,11 +231,12 @@ class MessagingRepositoryIT {
     @SuppressWarnings("unchecked")
     private static KafkaTemplate<String, byte[]> recordingPublisher(List<String> sent, Runnable beforeSend) {
         KafkaTemplate<String, byte[]> publisher = mock(KafkaTemplate.class);
-        when(publisher.send(anyString(), anyString(), any(byte[].class)))
+        when(publisher.send(any(ProducerRecord.class)))
                 .thenAnswer(
                         call -> {
                             beforeSend.run();
-                            sent.add(new String(call.<byte[]>getArgument(2), StandardCharsets.UTF_8));
+                            ProducerRecord<String, byte[]> record = call.getArgument(0);
+                            sent.add(new String(record.value(), StandardCharsets.UTF_8));
                             return CompletableFuture.completedFuture(null);
                         });
         return publisher;
