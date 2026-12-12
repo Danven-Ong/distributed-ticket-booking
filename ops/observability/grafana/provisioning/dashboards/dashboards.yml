@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: ticket-booking
+    folder: Ticket booking
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

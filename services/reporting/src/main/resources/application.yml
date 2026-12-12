@@ -52,10 +52,19 @@ management:
     export:
       otlp:
         enabled: false
+  # Compose sets MANAGEMENT_SERVER_PORT, so health and metrics move to a port Compose never publishes; Prometheus
+  # reads it on the Docker network. Without it (tests, local runs) they share the application port.
+  server:
+    port: ${MANAGEMENT_SERVER_PORT:}
+  # Latency buckets for the HTTP timer, so Grafana can show p95 per route.
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
   endpoints:
     web:
       exposure:
-        include: health
+        include: health,prometheus
   endpoint:
     health:
       probes:

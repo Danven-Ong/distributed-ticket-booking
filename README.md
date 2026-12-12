@@ -27,14 +27,30 @@ through crashes, outages and lost messages, and each of those cases is tested.
   gone everywhere, acknowledged lost behind guards.
 - **Saga recovery:** retries keep their original IDs, and silence never triggers a refund.
 
+## Observability
+
+One checkout can be followed across every service in Grafana: its HTTP request, each
+Kafka hop, the provider call and the Reporting projection, with the log lines of each step.
+
+- **Traces across Kafka:** each outbox row stores its trace context and the relay sends it
+  as a Kafka header, so every hop links to the step that caused it, with queue time recorded.
+- **Searchable by business ID:** spans carry checkout, hold and correlation IDs.
+- **Logs tied to traces:** JSON logs with trace IDs; open a trace's logs in one click.
+- **Metrics:** request rates, errors, p95 latency and connection pools per service.
+- **Private by default:** error messages, raw URLs and SQL values never leave a service,
+  and metrics are served on a port Compose never publishes.
+
+OpenTelemetry (Micrometer) → Collector → Tempo (traces), Loki (logs), Prometheus
+(metrics) → Grafana. See [observability](docs/SYSTEM_DESIGN.md#observability).
+
 ## Architecture
 
 Each service owns its database. Nothing depends on Reporting.
 
 ![Architecture: services coordinate through Kafka, each with its own database](docs/architecture.svg)
 
-Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, JUnit and
-Testcontainers, GitHub Actions.
+Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, OpenTelemetry, Grafana,
+Tempo, Loki, Prometheus, JUnit and Testcontainers, GitHub Actions.
 
 For data models, the checkout and cancellation flows, the checkout lifecycle and the
 messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
@@ -78,6 +94,17 @@ $env:INVENTORY_READ_TOKEN = 'replace-inventory-read-token'
 
 Demo data: one concert with six seats, users `alice`/`bob`, password `demo-password`.
 Stop with `docker compose --profile app down` (data is kept).
+
+To see traces, logs and metrics, start with the observability profile and open Grafana at
+<http://localhost:3000> (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`):
+
+```powershell
+$env:OTEL_EXPORT_ENABLED = 'true'
+docker compose --profile app --profile observability up --build --detach --wait
+```
+
+In Explore → Tempo, `{ span.checkout.id = "<id>" }` finds a checkout's request;
+`{ span.aggregate.id = "<id>" }` finds every Kafka hop it caused.
 
 ## Tests
 

@@ -59,6 +59,11 @@
             <artifactId>spring-boot-starter-opentelemetry</artifactId>
         </dependency>
         <dependency>
+            <!-- /actuator/prometheus, on the management port only. -->
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+        <dependency>
             <groupId>net.ttddyy.observation</groupId>
             <artifactId>datasource-micrometer-spring-boot</artifactId>
             <version>${datasource-micrometer.version}</version>
