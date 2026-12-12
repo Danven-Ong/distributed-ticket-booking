@@ -32,11 +32,15 @@ class ParkingRepairIT {
         kafka = new KafkaControl(stack.kafka);
     }
 
+    private static final int UNRELATED_TRIES = 20;
+
     @Test
     void quarantinedCommandBlocksOnlyItsCheckoutAndReplayDrainsItsParkedSuccessorsInOrder() throws Exception {
         stack.ensureRunning();
-        UUID occurrence = stack.seedOccurrence(20);
-        var customers = stack.seedCustomers(9);
+        // Up to UNRELATED_TRIES other checkouts, one seat each, until one lands on the blocked partition: each has a
+        // one-in-three chance, so 20 tries all miss about once in 3,300 runs (8 tries missed about once in 26).
+        UUID occurrence = stack.seedOccurrence(2 + UNRELATED_TRIES);
+        var customers = stack.seedCustomers(1 + UNRELATED_TRIES);
         var customer = new CustomerClient(stack.service(Kind.BOOKING).base()).login(customers.getFirst());
         var seats = Journeys.seats(customer, occurrence);
         UUID hold = Journeys.id(Journeys.acceptedHold(customer, occurrence, seats.subList(0, 2), Duration.ofSeconds(30)));
@@ -71,7 +75,7 @@ class ParkingRepairIT {
             var other = new CustomerClient(stack.service(Kind.BOOKING).base()).login(customers.get(i));
             UUID otherHold =
                     Journeys.id(Journeys.acceptedHold(
-                            other, occurrence, seats.subList(2 * i, 2 * i + 2), Duration.ofSeconds(30)));
+                            other, occurrence, seats.subList(1 + i, 2 + i), Duration.ofSeconds(30)));
             UUID otherCheckout = Journeys.id(other.checkout(otherHold, Journeys.key()));
             Waits.until(
                     Duration.ofSeconds(20),
