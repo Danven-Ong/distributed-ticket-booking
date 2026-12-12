@@ -14,7 +14,7 @@ RUN ./mvnw -B -ntp -DskipTests package
 
 FROM eclipse-temurin:25-jre-noble
 # Fail at the network/index error instead of continuing with missing package lists.
-RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends curl apt libapt-pkg6.0t64 \
+RUN apt-get update --error-on=any && apt-get install -y --no-install-recommends curl apt libapt-pkg6.0t64 libc6 libc-bin locales \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --no-create-home app
