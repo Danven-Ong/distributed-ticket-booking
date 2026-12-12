@@ -255,9 +255,12 @@ class OffsetGuardIT {
                         checkout);
     }
 
-    /** A purchase whose result lands on another partition still completes while one partition is refused. */
+    /**
+     * A purchase whose result lands on another partition still completes while one partition is refused. Each try
+     * lands elsewhere two times in three, so twelve tries all hit the refused partition about once in 530,000 runs.
+     */
     private boolean otherPartitionsStillWork(int refused) throws Exception {
-        for (int attempt = 0; attempt < 6; attempt++) {
+        for (int attempt = 0; attempt < 12; attempt++) {
             UUID occurrence = stack.seedOccurrence(2);
             var customer =
                     new CustomerClient(stack.service(Kind.BOOKING).base()).login(stack.seedCustomers(1).getFirst());
@@ -275,7 +278,7 @@ class OffsetGuardIT {
                         .equals("CONFIRMED");
             }
         }
-        throw new AssertionError("Six checkouts in a row hashed to the refused partition");
+        throw new AssertionError("Twelve checkouts in a row hashed to the refused partition");
     }
 
     private java.nio.file.Path restartBooking() throws Exception {

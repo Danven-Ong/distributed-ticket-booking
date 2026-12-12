@@ -21,13 +21,11 @@ import java.net.http.*;
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class MetricsEndpointIT {
-    /** A fixed free port: with both ports "0", Boot would treat them as the same port. */
+    /** A fixed port (with both ports "0", Boot would treat them as the same port), chosen as the fixtures choose. */
     @org.springframework.test.context.DynamicPropertySource
     static void managementPort(org.springframework.test.context.DynamicPropertyRegistry registry) throws Exception {
-        try (var socket = new java.net.ServerSocket(0)) {
-            int free = socket.getLocalPort();
-            registry.add("management.server.port", () -> free);
-        }
+        int free = ServiceProcesses.port();
+        registry.add("management.server.port", () -> free);
     }
 
     @LocalServerPort int port;
