@@ -17,6 +17,7 @@ import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.*;
+import org.mockito.ArgumentMatchers;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -104,7 +105,7 @@ class ReportingKafkaIT {
                         ? CompletableFuture.failedFuture(new KafkaException("Injected quarantine publication failure"))
                         : call.callRealMethod())
                 .when(publisher)
-                .send(anyString(), anyString(), any(byte[].class));
+                .send(ArgumentMatchers.<ProducerRecord<String, byte[]>>any());
         producer = new KafkaProducer<>(
                 Map.of("bootstrap.servers", kafka.getBootstrapServers(), "acks", "all"),
                 new StringSerializer(),
@@ -234,7 +235,9 @@ class ReportingKafkaIT {
         assertThat(db.queryForObject(
                         "SELECT published_at IS NULL FROM messaging.outbox WHERE id=?", Boolean.class, diagnostic))
                 .isTrue();
-        verify(publisher, atLeastOnce()).send(eq(QUARANTINE_TOPIC), eq(diagnostic.toString()), any(byte[].class));
+        verify(publisher, atLeastOnce())
+                .send(ArgumentMatchers.<ProducerRecord<String, byte[]>>argThat(
+                        r -> QUARANTINE_TOPIC.equals(r.topic()) && diagnostic.toString().equals(r.key())));
 
         failSends.set(false);
         await(() -> published(diagnostic));

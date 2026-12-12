@@ -1,5 +1,6 @@
 package com.danven.reporting;
 
+import com.danven.messaging.MessageTracing;
 import com.danven.reporting.messaging.ReportingFactContracts;
 
 import org.apache.kafka.clients.admin.Admin;
@@ -34,24 +35,34 @@ class SourceLagWorker {
     private final SourceStatusRepository status;
     private final TransactionTemplate tx;
     private final String group;
+    private final MessageTracing tracing;
 
     SourceLagWorker(
             Admin admin,
             KafkaListenerEndpointRegistry listeners,
             SourceStatusRepository status,
             TransactionTemplate tx,
-            @Value("${messaging.group}") String group) {
+            @Value("${messaging.group}") String group,
+            MessageTracing tracing) {
         this.admin = admin;
         this.listeners = listeners;
         this.status = status;
         this.tx = new TransactionTemplate(tx.getTransactionManager());
         this.tx.setTimeout(10);
         this.group = group;
+        this.tracing = tracing;
     }
 
     /** One complete sample of both topics, then a short status transaction. */
     @Scheduled(fixedDelayString = "${reporting.lag-interval-ms:5000}", initialDelayString = "${reporting.lag-interval-ms:5000}")
     void sample() {
+        try (var run = tracing.workerRun("SourceLagWorker")) {
+            sample(run);
+        }
+    }
+
+    /** Traced only when a source is behind, a rebuild finishes or the sample fails; a caught-up sample is quiet. */
+    private void sample(MessageTracing.WorkerRun run) {
         Map<String, Long> lag;
         try {
             lag = lag();
@@ -59,17 +70,23 @@ class SourceLagWorker {
             Thread.currentThread().interrupt();
             return;
         } catch (Exception e) {
+            run.failed(e);
             log.warn("Reporting lag sample failed; keeping the last complete sample error={}", e.getClass().getSimpleName());
             return;
         }
         boolean assigned = projectorAssigned();
-        tx.executeWithoutResult(
+        if (lag.values().stream().anyMatch(records -> records > 0)) {
+            run.begin();
+        }
+        int finished = tx.execute(
                 s -> {
                     lag.forEach((source, records) -> status.recordLag(source, records, assigned));
-                    if (status.finishRebuildIfCaughtUp() > 0) {
-                        log.info("Reporting rebuild caught up on both sources");
-                    }
+                    return status.finishRebuildIfCaughtUp();
                 });
+        if (finished > 0) {
+            run.begin();
+            log.info("Reporting rebuild caught up on both sources");
+        }
     }
 
     private Map<String, Long> lag() throws Exception {

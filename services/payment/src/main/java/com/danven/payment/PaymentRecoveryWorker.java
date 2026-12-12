@@ -1,5 +1,6 @@
 package com.danven.payment;
 
+import com.danven.messaging.MessageTracing;
 import com.danven.payment.integrations.provider.ProviderClient;
 
 import org.slf4j.*;
@@ -16,16 +17,28 @@ class PaymentRecoveryWorker {
     private static final Logger log = LoggerFactory.getLogger(PaymentRecoveryWorker.class);
     private final PaymentService payments;
     private final ProviderClient provider;
+    private final MessageTracing tracing;
 
-    PaymentRecoveryWorker(PaymentService payments, ProviderClient provider) {
+    PaymentRecoveryWorker(PaymentService payments, ProviderClient provider, MessageTracing tracing) {
         this.payments = payments;
         this.provider = provider;
+        this.tracing = tracing;
     }
 
     @Scheduled(fixedDelayString = "${payment.poll-delay-ms:500}")
     public void tick() {
+        try (var run = tracing.workerRun("PaymentRecoveryWorker")) {
+            tick(run);
+        }
+    }
+
+    private void tick(MessageTracing.WorkerRun run) {
         try {
-            for (var id : payments.claim()) {
+            var claimed = payments.claim();
+            if (!claimed.isEmpty()) {
+                run.begin();
+            }
+            for (var id : claimed) {
                 var work = payments.work(id);
                 if (work.payment().actionRequired()
                         || !java.util.Set.of("PENDING", "REFUND_PENDING").contains(work.payment().status())) {
@@ -46,6 +59,7 @@ class PaymentRecoveryWorker {
                 }
             }
         } catch (RuntimeException e) {
+            run.failed(e);
             log.warn("Financial recovery tick failed: {}", e.getClass().getSimpleName());
         }
     }

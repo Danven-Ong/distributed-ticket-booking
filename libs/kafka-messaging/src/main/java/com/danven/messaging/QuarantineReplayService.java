@@ -4,6 +4,7 @@ import org.slf4j.*;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -18,6 +19,7 @@ public class QuarantineReplayService {
     private final MessagingMaintenanceRepository repository;
     private final TransactionTemplate tx;
     private final ReplayHandlers handlers;
+    private final MessageTracing tracing;
 
     /**
      * @param repository quarantine claim and resolution SQL
@@ -26,6 +28,21 @@ public class QuarantineReplayService {
      */
     public QuarantineReplayService(
             MessagingMaintenanceRepository repository, TransactionTemplate tx, List<QuarantineReplayHandler> handlers) {
+        this(repository, tx, handlers, MessageTracing.noop());
+    }
+
+    /**
+     * @param repository quarantine claim and resolution SQL
+     * @param tx transaction template whose manager owns the service datasource; handlers join its transaction
+     * @param handlers the service's live processing paths, at most one per topic
+     * @param tracing each replay runs in a new trace linked to the span that quarantined the record
+     */
+    public QuarantineReplayService(
+            MessagingMaintenanceRepository repository,
+            TransactionTemplate tx,
+            List<QuarantineReplayHandler> handlers,
+            MessageTracing tracing) {
+        this.tracing = tracing;
         this.repository = repository;
         this.tx = tx;
         this.handlers = new ReplayHandlers(handlers);
@@ -38,6 +55,17 @@ public class QuarantineReplayService {
      * @throws RuntimeException an infrastructure failure; the request is kept and retried after the other requests
      */
     public Optional<Outcome> replayNext() {
+        return replayNext(() -> {});
+    }
+
+    /**
+     * Replays at most one requested record.
+     *
+     * @param onClaimed called once a record is claimed, before it is replayed; a worker starts its pass span here
+     * @return the outcome, or empty when nothing was requested
+     * @throws RuntimeException an infrastructure failure; the request is kept and retried after the other requests
+     */
+    public Optional<Outcome> replayNext(Runnable onClaimed) {
         MessagingMaintenanceRepository.QuarantinedRecord[] claimed = {null};
         try {
             return tx.execute(
@@ -47,13 +75,22 @@ public class QuarantineReplayService {
                             return Optional.<Outcome>empty();
                         }
                         claimed[0] = record.get();
+                        onClaimed.run();
                         var handler = handlers.forTopic(record.get().topic());
-                        ScopedValue.where(MessageReceiptService.REPLAYING, true)
-                                .run(
-                                        () ->
-                                                handler.replay(
-                                                        record.get().topic(), record.get().key(), record.get().raw()));
-                        repository.markReplayed(record.get());
+                        var r = record.get();
+                        tracing.runLinked(
+                                r.topic() + " replay",
+                                MessageTracing.Kind.CONSUMER,
+                                r.traceParent(),
+                                Map.of(
+                                        "messaging.system", "kafka",
+                                        "messaging.destination.name", r.topic(),
+                                        "messaging.operation", "quarantine-replay"),
+                                () -> {
+                                    ScopedValue.where(MessageReceiptService.REPLAYING, true)
+                                            .run(() -> handler.replay(r.topic(), r.key(), r.raw()));
+                                    repository.markReplayed(r);
+                                });
                         log.info(
                                 "Quarantined record replayed topic={} partition={} offset={}",
                                 record.get().topic(),

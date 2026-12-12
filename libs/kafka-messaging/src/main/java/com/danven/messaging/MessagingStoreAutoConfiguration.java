@@ -1,5 +1,7 @@
 package com.danven.messaging;
 
+import io.micrometer.tracing.Tracer;
+
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -25,9 +27,21 @@ public class MessagingStoreAutoConfiguration {
      * @return shared messaging SQL
      */
     @Bean
-    public MessagingRepository messagingRepository(JdbcTemplate db, Environment env) {
+    public MessagingRepository messagingRepository(JdbcTemplate db, Environment env, MessageTracing tracing) {
         return new MessagingRepository(
-                db, List.of(env.getProperty("messaging.deferred-streams", String[].class, new String[0])));
+                db, List.of(env.getProperty("messaging.deferred-streams", String[].class, new String[0])), tracing);
+    }
+
+    /**
+     * @param tracer the service's tracer, when it has one
+     * @return trace context across durable messaging; records nothing without a tracer
+     */
+    @Bean
+    public MessageTracing messageTracing(ObjectProvider<Tracer> tracer) {
+        var available = tracer.getIfAvailable();
+        return available == null || available == Tracer.NOOP
+                ? MessageTracing.noop()
+                : new MicrometerMessageTracing(available);
     }
 
     /**
@@ -44,8 +58,8 @@ public class MessagingStoreAutoConfiguration {
      * @return parking SQL
      */
     @Bean
-    public ParkedMessageRepository parkedMessageRepository(JdbcTemplate db) {
-        return new ParkedMessageRepository(db);
+    public ParkedMessageRepository parkedMessageRepository(JdbcTemplate db, MessageTracing tracing) {
+        return new ParkedMessageRepository(db, tracing);
     }
 
     /**
@@ -67,9 +81,17 @@ public class MessagingStoreAutoConfiguration {
      */
     @Bean
     public LostSequenceService lostSequenceService(
-            LostSequenceRepository requests, MessagingRepository streams, TransactionTemplate tx, Environment env) {
+            LostSequenceRepository requests,
+            MessagingRepository streams,
+            TransactionTemplate tx,
+            Environment env,
+            MessageTracing tracing) {
         return new LostSequenceService(
-                requests, streams, tx, Duration.parse(env.getProperty("messaging.lost-sequence.min-gap-age", "PT15M")));
+                        requests,
+                        streams,
+                        tx,
+                        Duration.parse(env.getProperty("messaging.lost-sequence.min-gap-age", "PT15M")))
+                .withTracing(tracing);
     }
 
     /**
@@ -133,7 +155,8 @@ public class MessagingStoreAutoConfiguration {
             MessageReceiptService receipts,
             TransactionTemplate tx,
             ObjectProvider<QuarantineReplayHandler> handlers,
-            Environment env) {
+            Environment env,
+            MessageTracing tracing) {
         return new StreamParkingService(
                 parked,
                 streams,
@@ -141,7 +164,8 @@ public class MessagingStoreAutoConfiguration {
                 tx,
                 () -> handlers.orderedStream().toList(),
                 Duration.parse(env.getProperty("messaging.parking.gap-grace", "PT30S")),
-                System::nanoTime);
+                System::nanoTime)
+                .withTracing(tracing);
     }
 
     /**
@@ -152,7 +176,8 @@ public class MessagingStoreAutoConfiguration {
      */
     @Bean
     public MessageDeliveryService messageDeliveryService(
-            MessageReceiptService receipts, StreamParkingService parking, Environment env) {
-        return new MessageDeliveryService(receipts, parking, env.getProperty("messaging.reject-key"));
+            MessageReceiptService receipts, StreamParkingService parking, Environment env, MessageTracing tracing) {
+        return new MessageDeliveryService(receipts, parking, env.getProperty("messaging.reject-key"))
+                .withTracing(tracing);
     }
 }

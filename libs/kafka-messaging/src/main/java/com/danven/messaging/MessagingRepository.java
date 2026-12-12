@@ -14,6 +14,7 @@ import java.util.UUID;
 public class MessagingRepository {
     private final JdbcTemplate db;
     private final String[] deferredStreams;
+    private final MessageTracing tracing;
     private volatile Boolean lostSequenceTable;
 
     /**
@@ -21,6 +22,16 @@ public class MessagingRepository {
      * @param deferredStreams stream types claimed only after every other eligible message, such as projection facts
      */
     public MessagingRepository(JdbcTemplate db, Collection<String> deferredStreams) {
+        this(db, deferredStreams, MessageTracing.noop());
+    }
+
+    /**
+     * @param db service-owned datasource access; messaging statements keep a five-second timeout
+     * @param deferredStreams stream types claimed only after every other eligible message, such as projection facts
+     * @param tracing source of the writing span's context, stored with each outbox and quarantine row
+     */
+    public MessagingRepository(JdbcTemplate db, Collection<String> deferredStreams, MessageTracing tracing) {
+        this.tracing = tracing;
         this.db = new JdbcTemplate(db.getDataSource());
         this.db.setQueryTimeout(5);
         this.deferredStreams = deferredStreams.toArray(String[]::new);
@@ -38,13 +49,15 @@ public class MessagingRepository {
      */
     public void enqueue(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
         db.update(
-                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES (?,?,?,?,?,?)",
+                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body,trace_parent)"
+                        + " VALUES (?,?,?,?,?,?,?)",
                 id,
                 stream,
                 aggregate,
                 sequence,
                 topic,
-                body);
+                body,
+                tracing.currentTraceparent());
     }
 
     /**
@@ -82,7 +95,8 @@ public class MessagingRepository {
                                            AND p.sequence<o.sequence AND p.published_at IS NULL)
                           ORDER BY o.stream_type=ANY(?),o.created_at,o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
                         ) UPDATE messaging.outbox o SET lease_id=?,lease_until=clock_timestamp()+interval '30 seconds'
-                        FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body
+                        FROM candidate c WHERE o.id=c.id RETURNING o.id,o.aggregate_id,o.topic,o.body,o.trace_parent,
+                          (extract(epoch FROM clock_timestamp()-o.created_at)*1000)::bigint
                         """,
                         (r, n) ->
                                 new OutboxDelivery(
@@ -90,7 +104,9 @@ public class MessagingRepository {
                                         r.getObject(2, UUID.class),
                                         r.getString(3),
                                         r.getString(4),
-                                        lease),
+                                        lease,
+                                        r.getString(5),
+                                        r.getLong(6)),
                         deferredStreams,
                         lease);
         return rows.isEmpty() ? null : rows.getFirst();
@@ -265,14 +281,15 @@ public class MessagingRepository {
      */
     public int insertQuarantine(String topic, int partition, long offset, String key, byte[] raw, String reason) {
         return db.update(
-                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason) VALUES"
-                        + " (?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+                "INSERT INTO messaging.quarantine(topic,partition_id,offset_id,record_key,raw_body,reason,trace_parent)"
+                        + " VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                 topic,
                 partition,
                 offset,
                 key,
                 raw,
-                reason);
+                reason,
+                tracing.currentTraceparent());
     }
 
     /**
@@ -288,13 +305,14 @@ public class MessagingRepository {
      */
     public void enqueueOnce(UUID id, String stream, UUID aggregate, long sequence, String topic, String body) {
         db.update(
-                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES (?,?,?,?,?,?)"
-                        + " ON CONFLICT DO NOTHING",
+                "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body,trace_parent)"
+                        + " VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                 id,
                 stream,
                 aggregate,
                 sequence,
                 topic,
-                body);
+                body,
+                tracing.currentTraceparent());
     }
 }

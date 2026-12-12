@@ -11,12 +11,22 @@ public class QuarantineReplayWorker {
     private static final Logger log = LoggerFactory.getLogger(QuarantineReplayWorker.class);
     private static final int MAX_PER_RUN = 10;
     private final QuarantineReplayService replays;
+    private final MessageTracing tracing;
 
     /**
      * @param replays claim, dispatch and resolution
      */
     public QuarantineReplayWorker(QuarantineReplayService replays) {
+        this(replays, MessageTracing.noop());
+    }
+
+    /**
+     * @param replays claim, dispatch and resolution
+     * @param tracing a run that claimed a request, or failed, is traced
+     */
+    public QuarantineReplayWorker(QuarantineReplayService replays, MessageTracing tracing) {
         this.replays = replays;
+        this.tracing = tracing;
     }
 
     /** Replays up to ten requested records; an infrastructure failure keeps the request for the next run. */
@@ -25,12 +35,15 @@ public class QuarantineReplayWorker {
             fixedDelayString = "${messaging.replay.interval:PT5S}",
             scheduler = "messagingMaintenanceScheduler")
     public void replay() {
-        try {
-            for (int i = 0; i < MAX_PER_RUN && replays.replayNext().isPresent(); i++) {
-                // Each replay commits on its own.
+        try (var run = tracing.workerRun("QuarantineReplayWorker")) {
+            try {
+                for (int i = 0; i < MAX_PER_RUN && replays.replayNext(run::begin).isPresent(); i++) {
+                    // Each replay commits on its own.
+                }
+            } catch (RuntimeException failure) {
+                run.failed(failure);
+                log.warn("Quarantine replay deferred error={}", failure.getClass().getSimpleName());
             }
-        } catch (RuntimeException failure) {
-            log.warn("Quarantine replay deferred error={}", failure.getClass().getSimpleName());
         }
     }
 }

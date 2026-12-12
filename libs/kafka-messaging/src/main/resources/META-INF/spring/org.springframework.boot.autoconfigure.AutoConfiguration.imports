@@ -1,2 +1,3 @@
 com.danven.messaging.MessagingStoreAutoConfiguration
 com.danven.messaging.MessagingAutoConfiguration
+com.danven.messaging.TelemetryAutoConfiguration

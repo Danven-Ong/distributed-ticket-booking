@@ -25,6 +25,7 @@ public class LostSequenceService {
     private final TransactionTemplate tx;
     private final Duration minGapAge;
     private final boolean available;
+    private MessageTracing tracing = MessageTracing.noop();
 
     /**
      * @param requests request SQL
@@ -53,6 +54,16 @@ public class LostSequenceService {
      * @return requests acknowledged
      */
     public int acknowledgeRequested(int max) {
+        return acknowledgeRequested(max, () -> {});
+    }
+
+    /**
+     * @param max most requests to decide in this call
+     * @param onClaimed called each time a request is claimed, before it is decided; a worker starts its pass span here
+     * @return requests acknowledged
+     * @see #acknowledgeRequested(int)
+     */
+    public int acknowledgeRequested(int max, Runnable onClaimed) {
         if (!available) {
             return 0;
         }
@@ -69,7 +80,14 @@ public class LostSequenceService {
                                         return Outcome.NONE;
                                     }
                                     claimed[0] = request.get();
-                                    return decide(request.get());
+                                    onClaimed.run();
+                                    var r = request.get();
+                                    return tracing.inLinkedSpan(
+                                            "acknowledge lost sequence",
+                                            MessageTracing.Kind.INTERNAL,
+                                            null,
+                                            Map.of("messaging.operation", "acknowledge-lost", "messaging.source", r.source()),
+                                            () -> decide(r));
                                 });
             } catch (RuntimeException failure) {
                 if (claimed[0] != null) {
@@ -90,6 +108,15 @@ public class LostSequenceService {
             }
         }
         return acknowledged;
+    }
+
+    /**
+     * @param tracing each decision runs in a span named for the operation
+     * @return this service
+     */
+    public LostSequenceService withTracing(MessageTracing tracing) {
+        this.tracing = tracing;
+        return this;
     }
 
     private Outcome decide(LostSequenceRepository.Request request) {

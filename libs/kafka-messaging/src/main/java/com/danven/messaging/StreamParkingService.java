@@ -37,6 +37,7 @@ public class StreamParkingService {
     private final LongSupplier nanos;
     private final boolean available;
     private final Map<GapKey, Long> firstSeen = new ConcurrentHashMap<>();
+    private MessageTracing tracing = MessageTracing.noop();
 
     /**
      * @param parked parking SQL
@@ -134,11 +135,27 @@ public class StreamParkingService {
      * @throws RuntimeException an infrastructure failure; the message stays parked for the next run
      */
     public int drain(int maxStreams) {
+        return drain(maxStreams, () -> {});
+    }
+
+    /**
+     * Applies parked messages whose turn has come, oldest stream first, each in its own transaction.
+     *
+     * @param maxStreams most streams to visit in this call
+     * @param onWork called once, when at least one stream is ready, before any message is applied
+     * @return messages applied or moved to quarantine
+     * @throws RuntimeException an infrastructure failure; the message stays parked for the next run
+     */
+    public int drain(int maxStreams, Runnable onWork) {
         if (!available) {
             return 0;
         }
         int handled = 0;
-        for (var stream : tx.execute(s -> parked.readyStreams(maxStreams))) {
+        var ready = tx.execute(s -> parked.readyStreams(maxStreams));
+        if (!ready.isEmpty()) {
+            onWork.run();
+        }
+        for (var stream : ready) {
             Step step;
             while ((step = drainOne(stream)) == Step.APPLIED) {
                 handled++;
@@ -160,9 +177,19 @@ public class StreamParkingService {
                             return Step.WAITING;
                         }
                         claimed[0] = record.get();
-                        handlers().forTopic(record.get().topic())
-                                .replay(record.get().topic(), record.get().key(), record.get().raw());
-                        parked.markApplied(record.get().messageId());
+                        var r = record.get();
+                        tracing.runLinked(
+                                r.topic() + " drain parked",
+                                MessageTracing.Kind.CONSUMER,
+                                r.traceParent(),
+                                Map.of(
+                                        "messaging.system", "kafka",
+                                        "messaging.destination.name", r.topic(),
+                                        "messaging.operation", "parked-drain"),
+                                () -> {
+                                    handlers().forTopic(r.topic()).replay(r.topic(), r.key(), r.raw());
+                                    parked.markApplied(r.messageId());
+                                });
                         log.info(
                                 "Parked record applied source={} aggregate={} sequence={}",
                                 stream.source(),
@@ -174,17 +201,27 @@ public class StreamParkingService {
             return Step.WAITING;
         } catch (InvalidMessageException | ReplayHandlers.UnsupportedTopicException invalid) {
             var record = claimed[0];
-            tx.executeWithoutResult(
-                    s -> {
-                        receipts.quarantine(
-                                record.topic(),
-                                record.partition(),
-                                record.offset(),
-                                record.key(),
-                                record.raw(),
-                                invalid.getMessage());
-                        parked.markQuarantined(record.messageId(), invalid.getMessage());
-                    });
+            // In its own span linked to the parked row, so the quarantine row keeps a context and a later replay
+            // links back through the parking consumer to the producer.
+            tracing.runLinked(
+                    record.topic() + " quarantine parked",
+                    MessageTracing.Kind.INTERNAL,
+                    record.traceParent(),
+                    Map.of(
+                            "messaging.system", "kafka",
+                            "messaging.destination.name", record.topic(),
+                            "messaging.operation", "parked-quarantine"),
+                    () -> tx.executeWithoutResult(
+                            s -> {
+                                receipts.quarantine(
+                                        record.topic(),
+                                        record.partition(),
+                                        record.offset(),
+                                        record.key(),
+                                        record.raw(),
+                                        invalid.getMessage());
+                                parked.markQuarantined(record.messageId(), invalid.getMessage());
+                            }));
             log.warn(
                     "Parked record quarantined source={} aggregate={} sequence={} reason={}",
                     stream.source(),
@@ -210,6 +247,15 @@ public class StreamParkingService {
      */
     public Map<String, Object> diagnostics() {
         return available ? parked.diagnostics() : Map.of();
+    }
+
+    /**
+     * @param tracing each drained message runs in a new trace linked to the span that parked it
+     * @return this service
+     */
+    public StreamParkingService withTracing(MessageTracing tracing) {
+        this.tracing = tracing;
+        return this;
     }
 
     private ReplayHandlers handlers() {

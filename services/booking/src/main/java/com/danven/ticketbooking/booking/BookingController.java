@@ -1,5 +1,6 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.messaging.MessageTracing;
 import com.danven.ticketbooking.auth.AuthenticatedAccount;
 
 import org.springframework.http.ResponseEntity;
@@ -14,9 +15,11 @@ import java.util.UUID;
 class BookingController {
     private final BookingService bookings;
     private final CancellationService cancellations;
+    private final MessageTracing tracing;
 
-    BookingController(BookingService bookings, CancellationService cancellations) {
+    BookingController(BookingService bookings, CancellationService cancellations, MessageTracing tracing) {
         this.cancellations = cancellations;
+        this.tracing = tracing;
         this.bookings = bookings;
     }
 
@@ -26,6 +29,7 @@ class BookingController {
             @PathVariable UUID id,
             @RequestHeader("Idempotency-Key") String key) {
         var result = cancellations.cancel(account.id(), id, key);
+        tracing.tagCurrent(java.util.Map.of("booking.id", id.toString()));
         return ResponseEntity.status(result.created() ? 202 : 200)
                 .location(java.net.URI.create("/api/v1/bookings/" + id))
                 .header("Cache-Control", "no-store")

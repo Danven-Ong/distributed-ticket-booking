@@ -213,12 +213,14 @@ public class MessagingAutoConfiguration {
      * @return bounded relay on the isolated relay scheduler
      */
     @Bean
-    public OutboxRelayWorker outboxRelayWorker(OutboxStore outbox, KafkaTemplate<String, byte[]> publisher) {
+    public OutboxRelayWorker outboxRelayWorker(
+            OutboxStore outbox, KafkaTemplate<String, byte[]> publisher, MessageTracing tracing) {
         return new OutboxRelayWorker(
                 outbox,
                 publisher,
                 env.getProperty("messaging.relay-max-records", Integer.class, 16),
-                Duration.parse(env.getProperty("messaging.relay-budget", "PT0.25S")));
+                Duration.parse(env.getProperty("messaging.relay-budget", "PT0.25S")),
+                tracing);
     }
 
     /**
@@ -265,8 +267,8 @@ public class MessagingAutoConfiguration {
      */
     @Bean
     @ConditionalOnProperty(name = "messaging.cleanup.enabled", havingValue = "true", matchIfMissing = true)
-    public MessagingCleanupWorker messagingCleanupWorker(MessagingCleanupService cleanup) {
-        return new MessagingCleanupWorker(cleanup);
+    public MessagingCleanupWorker messagingCleanupWorker(MessagingCleanupService cleanup, MessageTracing tracing) {
+        return new MessagingCleanupWorker(cleanup, tracing);
     }
 
     /**
@@ -279,8 +281,9 @@ public class MessagingAutoConfiguration {
     public QuarantineReplayService quarantineReplayService(
             MessagingMaintenanceRepository repository,
             TransactionTemplate tx,
-            ObjectProvider<QuarantineReplayHandler> handlers) {
-        return new QuarantineReplayService(repository, tx, handlers.orderedStream().toList());
+            ObjectProvider<QuarantineReplayHandler> handlers,
+            MessageTracing tracing) {
+        return new QuarantineReplayService(repository, tx, handlers.orderedStream().toList(), tracing);
     }
 
     /**
@@ -288,8 +291,8 @@ public class MessagingAutoConfiguration {
      * @return replay polling on the maintenance scheduler
      */
     @Bean
-    public QuarantineReplayWorker quarantineReplayWorker(QuarantineReplayService replays) {
-        return new QuarantineReplayWorker(replays);
+    public QuarantineReplayWorker quarantineReplayWorker(QuarantineReplayService replays, MessageTracing tracing) {
+        return new QuarantineReplayWorker(replays, tracing);
     }
 
     /**
@@ -298,8 +301,9 @@ public class MessagingAutoConfiguration {
      * @return acknowledgement decisions and parked-message drain on the maintenance scheduler
      */
     @Bean
-    public ParkedMessageWorker parkedMessageWorker(StreamParkingService parking, LostSequenceService lostSequences) {
-        return new ParkedMessageWorker(parking, lostSequences);
+    public ParkedMessageWorker parkedMessageWorker(
+            StreamParkingService parking, LostSequenceService lostSequences, MessageTracing tracing) {
+        return new ParkedMessageWorker(parking, lostSequences, tracing);
     }
 
     /**
@@ -310,8 +314,11 @@ public class MessagingAutoConfiguration {
      */
     @Bean
     public MessagingDiagnosticsWorker messagingDiagnosticsWorker(
-            OutboxStore outbox, StreamParkingService parking, LostSequenceService lostSequences) {
-        return new MessagingDiagnosticsWorker(outbox, parking, lostSequences);
+            OutboxStore outbox,
+            StreamParkingService parking,
+            LostSequenceService lostSequences,
+            MessageTracing tracing) {
+        return new MessagingDiagnosticsWorker(outbox, parking, lostSequences, tracing);
     }
 
     /** Registered only when the service has Spring Boot health support (Actuator). */

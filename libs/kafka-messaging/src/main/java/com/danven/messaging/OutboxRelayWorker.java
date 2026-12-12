@@ -2,12 +2,14 @@ package com.danven.messaging;
 
 import jakarta.annotation.PreDestroy;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.slf4j.*;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -20,6 +22,7 @@ public class OutboxRelayWorker {
     private final KafkaTemplate<String, byte[]> publisher;
     private final int maxRecords;
     private final long budgetNanos;
+    private final MessageTracing tracing;
     private volatile boolean stopped;
 
     /**
@@ -30,6 +33,25 @@ public class OutboxRelayWorker {
      */
     public OutboxRelayWorker(
             OutboxStore messages, KafkaTemplate<String, byte[]> publisher, int maxRecords, Duration budget) {
+        this(messages, publisher, maxRecords, budget, MessageTracing.noop());
+    }
+
+    /**
+     * @param messages service-owned outbox claim/fencing transactions
+     * @param publisher managed byte publisher
+     * @param maxRecords finite claim count per invocation, between 1 and 16
+     * @param budget elapsed budget checked between sends; a single bounded send can exceed it
+     * @param tracing each send runs in a new PRODUCER trace linked to the span that staged the message, and that
+     *     publish span's context travels as the {@code traceparent} header, so a consumer reaches the staging work
+     *     through it: consumer -> publish (outbox wait) -> staging
+     */
+    public OutboxRelayWorker(
+            OutboxStore messages,
+            KafkaTemplate<String, byte[]> publisher,
+            int maxRecords,
+            Duration budget,
+            MessageTracing tracing) {
+        this.tracing = tracing;
         if (maxRecords < 1
                 || maxRecords > 16
                 || budget.isZero()
@@ -46,6 +68,12 @@ public class OutboxRelayWorker {
     /** Claims individually; a slow/failed send ends the invocation without claiming a waiting batch. */
     @Scheduled(fixedDelayString = "${messaging.relay-delay-ms:200}", scheduler = "outboxRelayScheduler")
     public synchronized void relay() {
+        try (var run = tracing.workerRun("OutboxRelayWorker")) {
+            relay(run);
+        }
+    }
+
+    private void relay(MessageTracing.WorkerRun run) {
         long started = System.nanoTime();
         for (int sent = 0; !stopped && sent < maxRecords; sent++) {
             if (sent > 0 && System.nanoTime() - started >= budgetNanos) {
@@ -57,12 +85,22 @@ public class OutboxRelayWorker {
                 if (work == null) {
                     return;
                 }
-                publisher
-                        .send(work.topic(), work.aggregate().toString(), work.body().getBytes(StandardCharsets.UTF_8))
-                        .get(8, TimeUnit.SECONDS);
+                run.begin();
+                var claimed = work;
+                tracing.runLinked(
+                        claimed.topic() + " publish",
+                        MessageTracing.Kind.PRODUCER,
+                        claimed.traceParent(),
+                        Map.of(
+                                "messaging.system", "kafka",
+                                "messaging.destination.name", claimed.topic(),
+                                "messaging.outbox.wait_ms", Long.toString(claimed.waitMillis())),
+                        () -> send(claimed));
                 CrashPoints.reach("relay.after-send", work.topic(), work.id());
                 messages.published(work);
-            } catch (Exception failure) {
+            } catch (Exception thrown) {
+                Exception failure = thrown instanceof MessageTracing.CheckedFailure send ? send.original() : thrown;
+                run.failed(failure);
                 if (failure instanceof InterruptedException) {
                     Thread.currentThread().interrupt();
                 }
@@ -79,6 +117,21 @@ public class OutboxRelayWorker {
                         failure.getClass().getSimpleName());
                 return;
             }
+        }
+    }
+
+    private void send(OutboxDelivery work) {
+        var record = new ProducerRecord<String, byte[]>(
+                work.topic(), work.aggregate().toString(), work.body().getBytes(StandardCharsets.UTF_8));
+        // The publish span, current here: rows staged before tracing existed still get a header to link to.
+        String context = MessageTracing.valid(tracing.currentTraceparent());
+        if (context != null) {
+            record.headers().add(MessageTracing.HEADER, context.getBytes(StandardCharsets.US_ASCII));
+        }
+        try {
+            publisher.send(record).get(8, TimeUnit.SECONDS);
+        } catch (Exception failure) {
+            throw new MessageTracing.CheckedFailure(failure);
         }
     }
 

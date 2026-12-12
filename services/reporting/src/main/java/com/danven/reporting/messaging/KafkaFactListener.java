@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.util.UUID;
+
 /**
  * Projects each fact record, or durably quarantines it. Returning permits Spring to commit the source offset, so an
  * offset advances only after the projection or quarantine transaction has committed.
@@ -58,6 +60,11 @@ public class KafkaFactListener implements QuarantineReplayHandler {
 
     private void process(String topic, String key, byte[] raw) {
         var fact = reader.read(topic, key, raw);
+        UUID messageId = switch (fact) {
+            case ReportingFactContracts.CheckoutFactMessage m -> m.messageId();
+            case ReportingFactContracts.PaymentFactMessage m -> m.messageId();
+        };
+        delivery.identify(null, null, fact.aggregateId(), messageId, null, null, null);
         var outcome = projections.apply(fact, raw);
         log.debug(
                 "Fact projected topic={} aggregate={} version={} outcome={}",

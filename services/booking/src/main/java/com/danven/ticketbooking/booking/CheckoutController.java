@@ -1,5 +1,6 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.messaging.MessageTracing;
 import com.danven.ticketbooking.auth.AuthenticatedAccount;
 
 import jakarta.validation.Valid;
@@ -17,9 +18,11 @@ import java.util.UUID;
 @RequestMapping("/api/v1/checkouts")
 class CheckoutController {
     private final CheckoutService checkouts;
+    private final MessageTracing tracing;
 
-    CheckoutController(CheckoutService checkouts) {
+    CheckoutController(CheckoutService checkouts, MessageTracing tracing) {
         this.checkouts = checkouts;
+        this.tracing = tracing;
     }
 
     /**
@@ -36,6 +39,8 @@ class CheckoutController {
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody Create request) {
         var result = checkouts.create(account.id(), key, request.holdId());
+        tracing.tagCurrent(java.util.Map.of(
+                "checkout.id", result.checkout().id().toString(), "hold.id", request.holdId().toString()));
         return ResponseEntity.status(result.created() ? 201 : 200)
                 .location(URI.create("/api/v1/checkouts/" + result.checkout().id()))
                 .header("Cache-Control", "no-store")
@@ -68,6 +73,8 @@ class CheckoutController {
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody Retry request) {
         var result = checkouts.retry(account.id(), id, request.previousPaymentId(), key);
+        tracing.tagCurrent(java.util.Map.of(
+                "checkout.id", id.toString(), "payment.previous_id", request.previousPaymentId().toString()));
         return ResponseEntity.status(result.created() ? 202 : 200)
                 .location(URI.create("/api/v1/checkouts/" + id + "/payment-attempt-requests/" + result.request().id()))
                 .header("Cache-Control", "no-store")

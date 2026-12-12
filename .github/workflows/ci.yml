@@ -26,6 +26,7 @@ jobs:
       REPORTING_DB_PASSWORD: ci-reporting-database-only
       REPORTING_READ_TOKEN: ci-reporting-read-only
       BOOKING_PAYMENT_TOKEN: ci-booking-payment-only
+      GRAFANA_ADMIN_PASSWORD: ci-grafana-admin-only
       # Cleanup runs every few seconds in CI so the retention smoke observes it.
       MESSAGING_CLEANUP_INTERVAL: PT5S
       MESSAGING_CLEANUP_INITIAL_DELAY: PT5S
@@ -67,10 +68,11 @@ jobs:
           POSTGRES_PASSWORD: ci-smoke-test-only
         run: |
           docker compose --profile app up --build --detach --wait --wait-timeout 180
-          curl --fail --retry 5 --retry-delay 2 http://localhost:8080/actuator/health/readiness
+          # Service health is on the unpublished management port, so it is read inside each container.
+          docker compose exec -T app curl --fail --silent http://localhost:9464/actuator/health/readiness
           curl --fail http://localhost:8081/health
-          curl --fail http://localhost:8082/actuator/health/readiness
-          curl --fail http://localhost:8084/actuator/health/readiness
+          docker compose exec -T payment curl --fail --silent http://localhost:9464/actuator/health/readiness
+          docker compose exec -T reporting curl --fail --silent http://localhost:9464/actuator/health/readiness
       - name: Activate fresh Inventory allocator
         shell: pwsh
         run: |

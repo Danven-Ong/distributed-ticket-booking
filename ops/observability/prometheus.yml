@@ -1,0 +1,15 @@
+# Prometheus scrapes each service's unpublished management port every 15 seconds.
+global:
+  scrape_interval: 15s
+scrape_configs:
+  - job_name: services
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ['app:9464']
+        labels: {service: booking}
+      - targets: ['inventory:9464']
+        labels: {service: inventory}
+      - targets: ['payment:9464']
+        labels: {service: payment}
+      - targets: ['reporting:9464']
+        labels: {service: reporting}

@@ -12,6 +12,7 @@ public class MessagingDiagnosticsWorker {
     private final OutboxStore outbox;
     private final StreamParkingService parking;
     private final LostSequenceService lostSequences;
+    private final MessageTracing tracing;
 
     /**
      * @param outbox service-owned outbox diagnostics
@@ -20,18 +21,42 @@ public class MessagingDiagnosticsWorker {
      */
     public MessagingDiagnosticsWorker(
             OutboxStore outbox, StreamParkingService parking, LostSequenceService lostSequences) {
+        this(outbox, parking, lostSequences, MessageTracing.noop());
+    }
+
+    /**
+     * @param outbox service-owned outbox diagnostics
+     * @param parking parked-stream counts
+     * @param lostSequences acknowledged-loss counts
+     * @param tracing a report that finds unfinished transport work, or fails, is traced
+     */
+    public MessagingDiagnosticsWorker(
+            OutboxStore outbox, StreamParkingService parking, LostSequenceService lostSequences, MessageTracing tracing) {
         this.outbox = outbox;
         this.parking = parking;
         this.lostSequences = lostSequences;
+        this.tracing = tracing;
     }
 
     /** Logs backlog, quarantine, parking and acknowledged losses every thirty seconds; never changes business or transport state. */
     @Scheduled(fixedDelayString = "${messaging.diagnostics-delay-ms:30000}")
     public void report() {
+        try (var run = tracing.workerRun("MessagingDiagnosticsWorker")) {
+            report(run);
+        }
+    }
+
+    private void report(MessageTracing.WorkerRun run) {
         try {
             var status = outbox.diagnostics();
             var parked = parking.diagnostics();
             var lost = lostSequences.diagnostics();
+            if (positive(status.get("pending_count"))
+                    || positive(status.get("unresolved_quarantine_count"))
+                    || positive(parked.get("parked_streams"))
+                    || positive(lost.get("lost_requests_pending"))) {
+                run.begin();
+            }
             log.info(
                     "Messaging backlog pending={} oldestAgeSeconds={} retainedQuarantine={} unresolvedQuarantine={}"
                             + " parkedStreams={} parkedMessages={} oldestParkedAgeSeconds={} acknowledgedLost={}"
@@ -46,7 +71,12 @@ public class MessagingDiagnosticsWorker {
                     lost.getOrDefault("acknowledged_lost", 0),
                     lost.getOrDefault("lost_requests_pending", 0));
         } catch (RuntimeException failure) {
+            run.failed(failure);
             log.warn("Messaging diagnostics unavailable error={}", failure.getClass().getSimpleName());
         }
+    }
+
+    private static boolean positive(Object count) {
+        return count instanceof Number n && n.longValue() > 0;
     }
 }

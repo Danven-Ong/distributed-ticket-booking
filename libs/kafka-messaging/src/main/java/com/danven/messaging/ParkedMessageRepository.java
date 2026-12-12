@@ -14,11 +14,21 @@ import java.util.UUID;
  */
 public class ParkedMessageRepository {
     private final JdbcTemplate db;
+    private final MessageTracing tracing;
 
     /**
      * @param db service-owned datasource access; parking statements keep a five-second timeout
      */
     public ParkedMessageRepository(JdbcTemplate db) {
+        this(db, MessageTracing.noop());
+    }
+
+    /**
+     * @param db service datasource access
+     * @param tracing source of the parking span's context, stored with each parked row
+     */
+    public ParkedMessageRepository(JdbcTemplate db, MessageTracing tracing) {
+        this.tracing = tracing;
         this.db = new JdbcTemplate(db.getDataSource());
         this.db.setQueryTimeout(5);
     }
@@ -43,7 +53,7 @@ public class ParkedMessageRepository {
         return db.update(
                 """
                 INSERT INTO messaging.parked_message(message_id,body_hash,producer,aggregate_id,sequence,topic,partition_id,
-                  offset_id,record_key,raw_body) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                  offset_id,record_key,raw_body,trace_parent) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
                 """,
                 gap.messageId(),
                 gap.hash(),
@@ -54,7 +64,8 @@ public class ParkedMessageRepository {
                 partition,
                 offset,
                 key,
-                raw);
+                raw,
+                tracing.currentTraceparent());
     }
 
     /**
@@ -107,7 +118,7 @@ public class ParkedMessageRepository {
     public Optional<ParkedRecord> claimLowest(Stream stream) {
         return db.query(
                         """
-                        SELECT message_id,sequence,topic,partition_id,offset_id,record_key,raw_body
+                        SELECT message_id,sequence,topic,partition_id,offset_id,record_key,raw_body,trace_parent
                         FROM messaging.parked_message WHERE producer=? AND aggregate_id=? AND state='PARKED'
                         ORDER BY sequence,parked_at LIMIT 1 FOR UPDATE SKIP LOCKED
                         """,
@@ -119,7 +130,8 @@ public class ParkedMessageRepository {
                                         r.getInt(4),
                                         r.getLong(5),
                                         r.getString(6),
-                                        r.getBytes(7)),
+                                        r.getBytes(7),
+                                        r.getString(8)),
                         stream.source(),
                         stream.aggregate())
                 .stream()
@@ -211,7 +223,21 @@ public class ParkedMessageRepository {
      * @param offset source offset
      * @param key original Kafka key
      * @param raw original bytes
+     * @param traceParent context of the span that parked it, or null
      */
     public record ParkedRecord(
-            UUID messageId, long sequence, String topic, int partition, long offset, String key, byte[] raw) {}
+            UUID messageId,
+            long sequence,
+            String topic,
+            int partition,
+            long offset,
+            String key,
+            byte[] raw,
+            String traceParent) {
+        /** A parked record without trace context. */
+        public ParkedRecord(
+                UUID messageId, long sequence, String topic, int partition, long offset, String key, byte[] raw) {
+            this(messageId, sequence, topic, partition, offset, key, raw, null);
+        }
+    }
 }

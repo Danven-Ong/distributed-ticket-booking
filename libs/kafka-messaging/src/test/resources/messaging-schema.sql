@@ -71,3 +71,6 @@ CREATE TABLE messaging.lost_sequence (
  CONSTRAINT lost_sequence_one_outcome CHECK (acknowledged_at IS NULL OR refusal IS NULL)
 );
 CREATE INDEX lost_sequence_pending ON messaging.lost_sequence(requested_at) WHERE acknowledged_at IS NULL AND refusal IS NULL;
+ALTER TABLE messaging.outbox ADD COLUMN trace_parent VARCHAR(55);
+ALTER TABLE messaging.quarantine ADD COLUMN trace_parent VARCHAR(55);
+ALTER TABLE messaging.parked_message ADD COLUMN trace_parent VARCHAR(55);

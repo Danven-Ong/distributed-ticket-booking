@@ -179,6 +179,55 @@ class StreamParkingIT {
         assertThat(count("APPLIED")).isEqualTo(1);
     }
 
+    /**
+     * Trace rule for parking: a parked row keeps the context of the span that parked it; draining it runs in a new
+     * span linked to that context; and a parked message that turns out invalid is quarantined in its own span linked to
+     * the same context, so the quarantine row has a context for a later replay to link to.
+     */
+    @Test
+    void drainAndParkedQuarantineLinkToTheSpanThatParked() {
+        var tracing = new RecordingTracing();
+        var tracedRepository = new MessagingRepository(db, List.of(), tracing);
+        var tracedReceipts = new MessageReceiptService(tracedRepository, tx, new ObjectMapper());
+        var traced = new StreamParkingService(
+                        new ParkedMessageRepository(db, tracing),
+                        tracedRepository,
+                        tracedReceipts,
+                        tx,
+                        () -> List.of(handler()),
+                        GRACE,
+                        clock::get)
+                .withTracing(tracing);
+        UUID good = UUID.randomUUID(), poisoned = UUID.randomUUID();
+        UUID goodId = UUID.randomUUID(), poison = UUID.randomUUID();
+        var goodGap = gap(good, 2, goodId, body(goodId));
+        var poisonGap = gap(poisoned, 2, poison, body(poison));
+        String parkedGood = tracing.inLinkedSpan("t.apply process", MessageTracing.Kind.CONSUMER, null, Map.of(), () -> {
+            assertThat(traced.park(goodGap, "t.apply", 0, 70, key(good, 2, goodId), body(goodId))).isFalse();
+            clock.addAndGet(GRACE.toNanos());
+            assertThat(traced.park(goodGap, "t.apply", 0, 70, key(good, 2, goodId), body(goodId))).isTrue();
+            return tracing.currentTraceparent();
+        });
+        String parkedPoison = tracing.inLinkedSpan("t.invalid process", MessageTracing.Kind.CONSUMER, null, Map.of(), () -> {
+            assertThat(traced.park(poisonGap, "t.invalid", 0, 71, key(poisoned, 2, poison), body(poison))).isFalse();
+            clock.addAndGet(GRACE.toNanos());
+            assertThat(traced.park(poisonGap, "t.invalid", 0, 71, key(poisoned, 2, poison), body(poison))).isTrue();
+            return tracing.currentTraceparent();
+        });
+        deliver(good, 1);
+        deliver(poisoned, 1);
+
+        assertThat(traced.drain(10)).isEqualTo(2);
+
+        assertThat(tracing.only("t.apply drain parked").link()).isEqualTo(parkedGood);
+        assertThat(tracing.only("t.invalid drain parked").link()).isEqualTo(parkedPoison);
+        var quarantining = tracing.only("t.invalid quarantine parked");
+        assertThat(quarantining.link()).isEqualTo(parkedPoison);
+        assertThat(db.queryForObject("SELECT trace_parent FROM messaging.quarantine WHERE topic='t.invalid'", String.class))
+                .as("the quarantine row keeps a context a later replay can link to")
+                .isEqualTo(quarantining.context());
+    }
+
     @Test
     void parkedMessageThatFailsValidationOnItsTurnIsQuarantinedAndItsStreamStaysBlocked() {
         UUID checkout = UUID.randomUUID();

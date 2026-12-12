@@ -9,6 +9,14 @@ x-kafka-image: &kafka-image
   build:
     context: .
     dockerfile: ops/kafka/Dockerfile
+# The four Spring services log to Docker's json-file format (whatever the daemon default), size-capped, so the
+# observability Collector can read their ECS lines from the host's container log files.
+x-service-logging: &service-logging
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '3'
 services:
   postgres:
     <<: *postgres-image
@@ -28,10 +36,17 @@ services:
     restart: unless-stopped
   app:
     profiles: [app]
+    <<: *service-logging
     build:
       context: .
       dockerfile: services/booking/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      # Health and Prometheus metrics on a port Compose never publishes; Prometheus reads it on this network.
+      MANAGEMENT_SERVER_PORT: '9464'
+      # Spans go to the Collector only when the observability profile runs (see README).
+      OTEL_EXPORT_ENABLED: ${OTEL_EXPORT_ENABLED:-false}
       SPRING_PROFILES_ACTIVE: demo
       DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-ticket_booking}
       DB_USER: ${POSTGRES_USER:-ticket_booking}
@@ -55,7 +70,7 @@ services:
       kafka-setup:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/actuator/health/readiness"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9464/actuator/health/readiness"]
       interval: 10s
       timeout: 3s
       start_period: 40s
@@ -116,10 +131,17 @@ services:
       retries: 20
   payment:
     profiles: [app]
+    <<: *service-logging
     build:
       context: .
       dockerfile: services/payment/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      # Health and Prometheus metrics on a port Compose never publishes; Prometheus reads it on this network.
+      MANAGEMENT_SERVER_PORT: '9464'
+      # Spans go to the Collector only when the observability profile runs (see README).
+      OTEL_EXPORT_ENABLED: ${OTEL_EXPORT_ENABLED:-false}
       PAYMENT_DB_URL: jdbc:postgresql://payment-db:5432/payment
       PAYMENT_DB_USER: payment
       PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?Set PAYMENT_DB_PASSWORD in .env}
@@ -140,7 +162,7 @@ services:
       kafka-setup:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8082/actuator/health/readiness"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:9464/actuator/health/readiness"]
       interval: 5s
       timeout: 3s
       start_period: 30s
@@ -226,10 +248,17 @@ services:
       retries: 20
   inventory:
     profiles: [app]
+    <<: *service-logging
     build:
       context: .
       dockerfile: services/inventory/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      # Health and Prometheus metrics on a port Compose never publishes; Prometheus reads it on this network.
+      MANAGEMENT_SERVER_PORT: '9464'
+      # Spans go to the Collector only when the observability profile runs (see README).
+      OTEL_EXPORT_ENABLED: ${OTEL_EXPORT_ENABLED:-false}
       INVENTORY_DB_URL: jdbc:postgresql://inventory-db:5432/inventory
       INVENTORY_DB_USER: inventory
       INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?Set INVENTORY_DB_PASSWORD}
@@ -249,7 +278,7 @@ services:
       kafka-setup:
         condition: service_completed_successfully
     healthcheck:
-      test: [CMD, curl, --fail, --silent, 'http://localhost:8083/actuator/health/readiness']
+      test: [CMD, curl, --fail, --silent, 'http://localhost:9464/actuator/health/readiness']
       interval: 10s
       timeout: 3s
       start_period: 40s
@@ -274,10 +303,17 @@ services:
   # Independent projection worker: nothing depends on it, so its downtime or rebuild never blocks checkout.
   reporting:
     profiles: [app]
+    <<: *service-logging
     build:
       context: .
       dockerfile: services/reporting/Dockerfile
     environment:
+      # One ECS JSON object per line, with traceId and spanId; plain text stays the local default.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      # Health and Prometheus metrics on a port Compose never publishes; Prometheus reads it on this network.
+      MANAGEMENT_SERVER_PORT: '9464'
+      # Spans go to the Collector only when the observability profile runs (see README).
+      OTEL_EXPORT_ENABLED: ${OTEL_EXPORT_ENABLED:-false}
       REPORTING_DB_URL: jdbc:postgresql://reporting-db:5432/reporting
       REPORTING_DB_USER: reporting
       REPORTING_DB_PASSWORD: ${REPORTING_DB_PASSWORD:?Set REPORTING_DB_PASSWORD}
@@ -294,12 +330,73 @@ services:
       kafka-setup:
         condition: service_completed_successfully
     healthcheck:
-      test: [CMD, curl, --fail, --silent, 'http://localhost:8084/actuator/health/readiness']
+      test: [CMD, curl, --fail, --silent, 'http://localhost:9464/actuator/health/readiness']
       interval: 5s
       timeout: 3s
       start_period: 30s
       retries: 20
     stop_grace_period: 30s
+  # Observability (profile "observability"): traces, logs and metrics in Grafana at http://localhost:3000.
+  # Start with the app: OTEL_EXPORT_ENABLED=true docker compose --profile app --profile observability up -d
+  otel-collector:
+    profiles: [observability]
+    image: otel/opentelemetry-collector-contrib:0.166.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    # Root only to read Docker's log files (read-only mount); the Collector publishes no port.
+    user: '0'
+    volumes:
+      - ./ops/observability/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+    mem_limit: 256m
+    restart: unless-stopped
+  tempo:
+    profiles: [observability]
+    image: grafana/tempo:2.10.11
+    command: ["-config.file=/etc/tempo.yaml"]
+    user: '0'
+    volumes:
+      - ./ops/observability/tempo.yaml:/etc/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 384m
+    restart: unless-stopped
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/config.yaml"]
+    volumes:
+      - ./ops/observability/loki.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
+    mem_limit: 384m
+    restart: unless-stopped
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=72h
+    volumes:
+      - ./ops/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 384m
+    restart: unless-stopped
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+      GF_AUTH_ANONYMOUS_ENABLED: 'false'
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./ops/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./ops/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on: [prometheus, tempo, loki]
+    mem_limit: 192m
+    restart: unless-stopped
 volumes:
   kafka-data:
   inventory-data:
@@ -307,3 +404,7 @@ volumes:
   postgres-data:
   simulator-data:
   payment-data:
+  tempo-data:
+  loki-data:
+  prometheus-data:
+  grafana-data:

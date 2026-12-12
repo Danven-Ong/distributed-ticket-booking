@@ -504,6 +504,70 @@ so a late re-send never reapplies.
 ports, unencrypted and unsuitable for Internet use. Service HTTP reads use scoped
 bearer tokens; customer APIs use sessions and CSRF protection.
 
+## Observability
+
+Every service records OpenTelemetry traces through Micrometer: one span per HTTP request,
+SQL statement, outgoing HTTP call, Kafka publish and Kafka delivery. A W3C `traceparent`
+carries the context between processes.
+
+**Across Kafka, traces are linked, not continued.** A message can wait in an outbox, in
+Kafka or in a retry for minutes; one trace spanning all of it would be unreadable. So each
+hop starts a new trace that **links** to the span that caused it, and the waiting time is
+recorded on the span instead.
+
+```mermaid
+flowchart TB
+    subgraph A["Trace A: Booking request"]
+        R["POST /checkouts<br/>checkout.id, hold.id"] --> W["SQL: business change +<br/>outbox row, trace_parent = A"]
+    end
+    subgraph B["Trace B: relay worker run"]
+        PB["&lt;topic&gt; publish<br/>messaging.outbox.wait_ms"]
+    end
+    subgraph C["Trace C: Inventory delivery"]
+        PC["&lt;topic&gt; process<br/>messaging.kafka.delay_ms,<br/>envelope IDs"] --> W2["SQL: effect + its own<br/>outbox row, trace_parent = C"]
+    end
+    W -. "row stores A's span" .-> PB
+    PB -- "Kafka header traceparent = B" --> PC
+    PB -. link .-> R
+    PC -. link .-> PB
+```
+
+- **Outbox rows** (and quarantine and parked rows) store the `traceparent` of the span
+  that wrote them. The relay publishes in a span linked to it and sends its own context
+  as the Kafka header. Rows written before tracing existed simply have no link.
+- **Consumers, quarantine replay and parked drain** each start a new trace linked to the
+  stored or received context. A missing or malformed header starts an unlinked trace and
+  never blocks processing.
+- **Direct HTTP calls** (Booking to Inventory, Payment to the provider) stay in one trace:
+  the instrumented client sends `traceparent`, and the callee's span is a child.
+- **Business IDs** (checkout, hold, booking, aggregate, operation, correlation and
+  causation) are span attributes, so a trace can be found from a checkout ID. They are
+  never metric labels, and trace IDs never replace business IDs.
+- **Workers** record a span (`worker <Name>`) only for a run that found work or failed,
+  so idle polls every few hundred milliseconds produce nothing.
+
+**Before a span leaves the process** it passes two filters in the shared library:
+
+```mermaid
+flowchart LR
+    O["Observation<br/>(HTTP, SQL, Kafka, worker)"] --> N{"Noise filter"}
+    N -- "scheduler tick, Spring Security internals,<br/>SQL outside any work" --> X["Not recorded"]
+    N -- kept --> S["Span"] --> P["Privacy filter"]
+    P --> E["Exporter (OTLP)"]
+    P -. "removes" .-> D["exception messages and stack traces,<br/>error descriptions, raw URLs and query strings,<br/>SQL bound values, user attributes"]
+```
+
+The error *type* is kept (for example `TimeoutException`); its message is not, because
+driver and provider messages can contain data. Baggage is disabled, and `traceparent` is
+the only tracing header on Kafka records.
+
+**Logs.** In containers each service logs one ECS JSON object per line with `traceId`,
+`spanId` and the request or message IDs from the logging context, so a trace leads to its
+log lines. Local runs keep plain text.
+
+**Export** is off by default (`OTEL_EXPORT_ENABLED=false`): spans, propagation and stored
+context still work, but nothing is sent anywhere until a collector is configured.
+
 ## Testing
 
 JUnit/Testcontainers runs real PostgreSQL, Kafka and independent service processes,
@@ -538,6 +602,16 @@ laptop, service heaps 256 MB, three runs each (worst of three shown):
 | A7 records deleted unread (fast suite), two variants | Partition refused, health DOWN, others flow; reset resumes; the lost stream is settled by Resend or AcknowledgeLost | As targeted; Kafka lost two results of the checkout; resending them from Payment's outbox, or (outbox cleaned) acknowledging each lost, drained the parked results: CONFIRMED, one charge |
 
 No run found a duplicate allocation, charge, refund or receipt.
+
+**Tracing tests.** Run against a real OpenTelemetry SDK, PostgreSQL and the services'
+own wiring; each check was also run with its rule removed, to confirm it fails.
+
+| Test | Proves |
+| --- | --- |
+| [`MessageTracingIT`](../libs/kafka-messaging/src/test/java/com/danven/messaging/MessageTracingIT.java) | Outbox, quarantine and parked rows store the writer's context; the relay's header is its publish span, linked to the staging span; consumer, replay and drain traces link back; missing or malformed headers still process; idle worker runs record nothing; failures keep their type but lose their message; envelope IDs land on the consumer span |
+| [`TracingCoverageIT`](../services/booking/src/test/java/com/danven/ticketbooking/TracingCoverageIT.java) (Booking) | One server span per request with its SQL inside; one client span per instrumented HTTP call, context propagated; no Spring Security or idle-poll spans; no raw URLs; a worker run holds the SQL after it begins; no exporter unless configured |
+| [`TelemetryFiltersTest`](../libs/kafka-messaging/src/test/java/com/danven/messaging/TelemetryFiltersTest.java) | The noise filter's rules, including SQL under a dropped scheduler tick; the privacy filter removes messages, URLs, bound values and error descriptions and keeps the error type |
+| `InventoryServiceClientTest`, `ProviderClientTest` | Closing an instrumented HTTP client closes the real JDK client underneath |
 
 Inventory refuses a hold command older than 28 seconds, so outages longer than that
 reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.

@@ -1,5 +1,8 @@
 package com.danven.messaging;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.slf4j.Logger;
@@ -17,6 +20,7 @@ public class MessageDeliveryService {
     private final StreamParkingService parking;
     private final String rejectKey;
     private final AtomicBoolean rejected = new AtomicBoolean();
+    private MessageTracing tracing = MessageTracing.noop();
 
     /**
      * @param receipts quarantine storage
@@ -48,6 +52,57 @@ public class MessageDeliveryService {
      * @throws RuntimeException unfinished work that must be retried without advancing the offset
      */
     public void deliver(ConsumerRecord<String, byte[]> record, Runnable process) {
+        var header = record.headers().lastHeader(MessageTracing.HEADER);
+        String link = header == null || header.value() == null ? null : new String(header.value(), StandardCharsets.US_ASCII);
+        tracing.runLinked(
+                record.topic() + " process",
+                MessageTracing.Kind.CONSUMER,
+                link,
+                Map.of(
+                        "messaging.system", "kafka",
+                        "messaging.destination.name", record.topic(),
+                        "messaging.destination.partition.id", Integer.toString(record.partition()),
+                        "messaging.kafka.offset", Long.toString(record.offset()),
+                        "messaging.kafka.delay_ms",
+                        Long.toString(Math.max(0, System.currentTimeMillis() - record.timestamp()))),
+                () -> deliverTraced(record, process));
+    }
+
+    /**
+     * @param tracing each record runs in a new CONSUMER trace linked to its {@code traceparent} header
+     * @return this service
+     */
+    public MessageDeliveryService withTracing(MessageTracing tracing) {
+        this.tracing = tracing;
+        return this;
+    }
+
+    /**
+     * Records the decoded envelope's identities on the current consumer, replay or drain span, so a trace can be found
+     * from a checkout, payment or hold ID and its correlation chain. Call from the service's listener once the envelope
+     * is parsed. Null values are skipped.
+     *
+     * @param type message type
+     * @param aggregateType stream type, such as {@code checkout}
+     * @param aggregateId the stream's business ID (checkout, payment, occurrence)
+     * @param messageId message ID
+     * @param operationId operation ID
+     * @param correlationId correlation ID
+     * @param causationId causation ID
+     */
+    public void identify(
+            String type,
+            String aggregateType,
+            UUID aggregateId,
+            UUID messageId,
+            UUID operationId,
+            UUID correlationId,
+            UUID causationId) {
+        tracing.tagCurrent(MessageTracing.envelope(
+                type, aggregateType, aggregateId, messageId, operationId, correlationId, causationId));
+    }
+
+    private void deliverTraced(ConsumerRecord<String, byte[]> record, Runnable process) {
         try {
             try {
                 if (rejectKey != null && rejectKey.equals(record.key()) && rejected.compareAndSet(false, true)) {

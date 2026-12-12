@@ -62,6 +62,14 @@ public class KafkaPaymentResultListener implements QuarantineReplayHandler {
                 key,
                 topic,
                 message -> {
+                    delivery.identify(
+                            message.type(),
+                            message.aggregateType(),
+                            message.aggregateId(),
+                            message.messageId(),
+                            message.operationId(),
+                            message.correlationId(),
+                            message.causationId());
                     try (var operation = MDC.putCloseable("operationId", message.operationId().toString());
                             var correlation = MDC.putCloseable("correlationId", message.correlationId().toString())) {
                         handler.apply(message);

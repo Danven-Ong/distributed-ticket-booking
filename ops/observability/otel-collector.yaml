@@ -1,0 +1,81 @@
+# OpenTelemetry Collector: the one place telemetry leaves the services for storage.
+#   traces: services --OTLP--> Collector --> Tempo
+#   logs:   Docker's JSON log files --> Collector --> Loki (only the services' ECS JSON lines)
+# Metrics do not pass through here: Prometheus scrapes each service's management port.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  file_log:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    start_at: end
+    operators:
+      # Docker's json-file format: {"log": "...", "stream": "stdout", "time": "..."}
+      - type: container
+        format: docker
+        add_metadata_from_filepath: false
+      # Only the services' ECS lines are JSON objects; everything else (Kafka, Postgres) is dropped below.
+      - type: json_parser
+        if: 'body matches "^\\{"'
+        parse_from: body
+        parse_to: attributes
+      - type: move
+        if: 'attributes["service"] != nil and attributes["service"]["name"] != nil'
+        from: attributes.service.name
+        to: resource["service.name"]
+      - type: trace_parser
+        if: 'attributes["traceId"] != nil'
+        trace_id:
+          parse_from: attributes.traceId
+        span_id:
+          parse_from: attributes.spanId
+      - type: severity_parser
+        if: 'attributes["log"] != nil'
+        parse_from: attributes.log.level
+      - type: move
+        if: 'attributes["message"] != nil'
+        from: attributes.message
+        to: body
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+  batch: {}
+  filter/service-logs:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'resource.attributes["service.name"] == nil'
+  # Second privacy layer, after the services' own filter: never store exception messages or stack traces.
+  transform/redact:
+    error_mode: ignore
+    trace_statements:
+      - context: spanevent
+        statements:
+          - delete_key(attributes, "exception.message")
+          - delete_key(attributes, "exception.stacktrace")
+      - context: span
+        statements:
+          - delete_key(attributes, "http.url")
+          - delete_key(attributes, "url.query")
+
+exporters:
+  otlp_grpc/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  otlp_http/loki:
+    endpoint: http://loki:3100/otlp
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/redact, batch]
+      exporters: [otlp_grpc/tempo]
+    logs:
+      receivers: [file_log]
+      processors: [memory_limiter, filter/service-logs, batch]
+      exporters: [otlp_http/loki]

@@ -1,5 +1,6 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.messaging.MessageTracing;
 import com.danven.ticketbooking.auth.AuthenticatedAccount;
 
 import jakarta.validation.Valid;
@@ -16,9 +17,11 @@ import java.util.UUID;
 @RequestMapping("/api/v1/holds")
 class HoldController {
     private final HoldService holds;
+    private final MessageTracing tracing;
 
-    HoldController(HoldService holds) {
+    HoldController(HoldService holds, MessageTracing tracing) {
         this.holds = holds;
+        this.tracing = tracing;
     }
 
     /**
@@ -37,6 +40,7 @@ class HoldController {
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody CreateHoldRequest request) {
         var result = holds.create(account.id(), key, request);
+        tracing.tagCurrent(java.util.Map.of("hold.id", result.hold().id().toString()));
         return ResponseEntity.status(result.hold().creationStatus().equals("PENDING") ? 202 : 200)
                 .location(URI.create("/api/v1/holds/" + result.hold().id()))
                 .header("Cache-Control", "no-store")

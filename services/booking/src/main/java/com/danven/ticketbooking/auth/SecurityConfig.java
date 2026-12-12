@@ -3,8 +3,10 @@ package com.danven.ticketbooking.auth;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.boot.actuate.autoconfigure.web.server.ManagementPortType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
@@ -28,15 +30,21 @@ class SecurityConfig {
      *
      * @param http framework security builder
      * @param json application JSON serializer
-     * @return API security chain, allowing public catalog GETs and health probes
+     * @param env decides whether metrics are on a separate management port
+     * @return API security chain, allowing public catalog GETs and health probes, and Prometheus metrics only when they
+     *     are on the separate management port (which Compose never publishes)
      * @throws Exception if the security chain cannot be built
      */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper json) throws Exception {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper json, Environment env) throws Exception {
+        boolean separateManagementPort = ManagementPortType.get(env) == ManagementPortType.DIFFERENT;
         http.authorizeHttpRequests(
                         rules ->
                                 rules.dispatcherTypeMatchers(DispatcherType.ERROR)
                                         .permitAll()
+                                        .requestMatchers(HttpMethod.GET, "/actuator/prometheus")
+                                        .access((authentication, request) -> new org.springframework.security
+                                                .authorization.AuthorizationDecision(separateManagementPort))
                                         .requestMatchers(
                                                 HttpMethod.GET,
                                                 "/api/v1/events",
