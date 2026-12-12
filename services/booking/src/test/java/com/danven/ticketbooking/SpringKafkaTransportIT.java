@@ -380,20 +380,18 @@ class SpringKafkaTransportIT {
     void resendingAPublishedOriginalFillsTheGapAndASecondResendIsAnExactDuplicate() throws Exception {
         UUID aggregate = UUID.randomUUID();
         var lost = message(aggregate, 2);
-        tx.executeWithoutResult(
-                s ->
-                        context.getBean(MessagingRepository.class)
-                                .enqueue(
-                                        lost.messageId(),
-                                        "occurrence",
-                                        aggregate,
-                                        2,
-                                        topic,
-                                        json.writeValueAsString(lost)));
-        db.update("UPDATE messaging.outbox SET published_at=clock_timestamp() WHERE id=?", lost.messageId());
+        // Staged already published, in one transaction: committed unsent first, the relay could publish it before
+        // it is marked, and then nothing would be lost (the CI flake of 12 December).
+        tx.executeWithoutResult(s -> {
+            context.getBean(MessagingRepository.class)
+                    .enqueue(lost.messageId(), "occurrence", aggregate, 2, topic, json.writeValueAsString(lost));
+            db.update("UPDATE messaging.outbox SET published_at=clock_timestamp() WHERE id=?", lost.messageId());
+        });
         send(message(aggregate, 1), 1);
         send(message(aggregate, 3), 1);
-        await(() -> effects(aggregate) == 1 && parked(aggregate, "PARKED") == 1);
+        await(
+                () -> effects(aggregate) == 1 && parked(aggregate, "PARKED") == 1,
+                () -> "effects=" + effects(aggregate) + " parked=" + parked(aggregate, "PARKED"));
 
         resend(lost.messageId());
         await(() -> effects(aggregate) == 3 && parked(aggregate, "APPLIED") == 1);
@@ -644,6 +642,11 @@ class SpringKafkaTransportIT {
     }
 
     void await(BooleanSupplier ready) throws Exception {
+        await(ready, () -> "");
+    }
+
+    /** As {@link #await(BooleanSupplier)}, reporting {@code state} if it never converges. */
+    void await(BooleanSupplier ready, java.util.function.Supplier<String> state) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(40);
         while (System.nanoTime() < deadline) {
             if (ready.getAsBoolean()) {
@@ -651,6 +654,6 @@ class SpringKafkaTransportIT {
             }
             Thread.sleep(100);
         }
-        assertThat(ready.getAsBoolean()).as("transport converges within 40 seconds").isTrue();
+        assertThat(ready.getAsBoolean()).as("transport converges within 40 seconds %s", state.get()).isTrue();
     }
 }
