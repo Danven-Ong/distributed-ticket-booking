@@ -104,7 +104,7 @@ Bearer tokens, not customer sessions, authenticate these endpoints.
 
 Inventory mutations use [versioned Kafka contracts](../contracts/v1/allocation-message.schema.json).
 Booking drives Payment only through [Kafka financial contracts](../contracts/v1/payment-message.schema.json).
-Payment's HTTP routes are read-only diagnostics; its former command routes return 404.
+Payment's HTTP routes are read-only diagnostics.
 
 ## Reporting
 

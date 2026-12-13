@@ -297,8 +297,8 @@ sequenceDiagram
     B-->>Customer: Observed Inventory state
 ```
 
-Inventory reserves all 1–6 seats or none. Commands older than 30 seconds are
-rejected. The deadline is set once, at min(decision + 300 s, request + 298 s, event
+Inventory reserves all 1–6 seats or none. Commands older than 28 seconds (30 s less
+2 s for clock skew) are rejected as `COMMAND_TOO_OLD`. The deadline is set once, at min(decision + 300 s, request + 298 s, event
 start), and retries never extend it. Live reads return 503 while Inventory is down.
 
 ### Checkout and finalization
@@ -506,7 +506,7 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 
 ## Observability
 
-Every service records OpenTelemetry traces through Micrometer: one span per HTTP request,
+Booking, Inventory, Payment and Reporting record OpenTelemetry traces through Micrometer: one span per HTTP request,
 SQL statement, outgoing HTTP call, Kafka publish and Kafka delivery. A W3C `traceparent`
 carries the context between processes.
 
@@ -565,8 +565,14 @@ the only tracing header on Kafka records.
 `spanId` and the request or message IDs from the logging context, so a trace leads to its
 log lines. Local runs keep plain text.
 
-**Export** is off by default (`OTEL_EXPORT_ENABLED=false`): spans, propagation and stored
-context still work, but nothing is sent anywhere until a collector is configured.
+**Stack.** The Compose `observability` profile runs it. With `OTEL_EXPORT_ENABLED=true`,
+services send traces over OTLP to an OpenTelemetry Collector, which strips exception text
+and raw URLs again and forwards them to Tempo; it also reads the services' JSON log lines
+from Docker's log files into Loki. Prometheus scrapes each service's metrics from a
+management port (9464) that Compose never publishes. Grafana, bound to localhost, has
+Tempo, Loki and Prometheus as data sources, with trace-to-log links and an overview
+dashboard. Export is off by default; spans, propagation and stored context still work
+without it.
 
 ## Testing
 
@@ -613,10 +619,7 @@ own wiring; each check was also run with its rule removed, to confirm it fails.
 | [`TelemetryFiltersTest`](../libs/kafka-messaging/src/test/java/com/danven/messaging/TelemetryFiltersTest.java) | The noise filter's rules, including SQL under a dropped scheduler tick; the privacy filter removes messages, URLs, bound values and error descriptions and keeps the error type |
 | `InventoryServiceClientTest`, `ProviderClientTest` | Closing an instrumented HTTP client closes the real JDK client underneath |
 
-Inventory refuses a hold command older than 28 seconds, so outages longer than that
-reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.
-Booking's relay is the slowest publisher (14-17 records/s on this machine), so under a
-burst its outbox, not Kafka or the consumers, sets latency. A workflow message Kafka
-deletes unread leaves its aggregate's later messages parked until an operator resends it
-from the producer's outbox or, once that copy is gone too, acknowledges it lost
-([consumer positions](../scripts/README.md#consumer-positions)).
+Because of the 28-second hold limit, outages longer than that reject the holds requested
+early in them rather than allocate late. Booking's relay is the slowest publisher (14–17
+records/s on this machine), so under a burst its outbox, not Kafka or the consumers, sets
+latency.

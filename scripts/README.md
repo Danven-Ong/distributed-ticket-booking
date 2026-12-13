@@ -70,13 +70,9 @@ progress until it runs the new version.
 3. Verify that consumer lag drains and a purchase and cancellation succeed.
 
 An instance of the previous version left running stalls safely until it is replaced.
-Application-only rollback to a pre-retention version is unsupported after step 2: it
-cannot consume, so recover by fixing forward on the new version. This is a one-time
-exception; the retention release is the compatibility baseline, and later releases
-keep the previous version working against their migrations. Restoring the pre-upgrade backups with the old
-images is safe only before the new release has processed any message, because it
-discards later receipts and state; after Payment has made provider calls it cannot
-undo them.
+After step 2, roll forward only: the old version cannot consume, and restoring backups
+is safe only before the new release has processed a message (it discards later receipts,
+and cannot undo provider calls). Later releases keep the previous version compatible.
 
 ## Message repair
 
