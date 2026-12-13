@@ -2,6 +2,7 @@
 
 | Script | Purpose |
 | --- | --- |
+| [demo.ps1](demo.ps1) | Activate a fresh install, publish the demo concert, buy and cancel a ticket |
 | [m4-cutover/export.ps1](m4-cutover/export.ps1) | Read-only Booking/Payment export for the Inventory cutover |
 | [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Build a reviewable Inventory import plan offline (Node.js 24) |
 | [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Import, verify and fence the source, then activate Inventory |
@@ -13,7 +14,7 @@
 
 ## Inventory ownership cutover
 
-A fresh, empty stack needs only activation (see the [quick start](../README.md#quick-start)).
+A fresh, empty stack needs only activation, which [demo.ps1](demo.ps1) performs.
 Data created before Inventory owned allocation must be migrated once:
 
 1. Stop customer mutations, let financial work converge, then stop all workers and

@@ -36,12 +36,10 @@ ssh "azureuser@$ip" 'cloud-init status --wait'   # first boot installs Docker; w
 ssh "azureuser@$ip" 'mkdir -p app && tar -xzf app.tar.gz -C app && mv .env app/ && cd app && OTEL_EXPORT_ENABLED=true docker compose --profile app --profile observability up --build --detach --wait'
 ```
 
-Smoke-test on the VM: `ssh "azureuser@$ip"`, then `cd app && pwsh`, load `.env` into the session and
-run the [Quick start](../../README.md#quick-start) cutover and smoke scripts:
+Run the demo on the VM:
 
 ```powershell
-Get-Content .env | Where-Object { $_ -match '^([A-Z_][A-Z0-9_]*)=(.*)$' } | ForEach-Object { Set-Item "env:$($Matches[1])" $Matches[2] }
-$env:COMPOSE_PROFILES = 'app,observability'
+ssh "azureuser@$ip" 'cd app && pwsh ./scripts/demo.ps1'
 ```
 
 Open the tunnel in a second terminal, then use <http://localhost:8080> and Grafana at <http://localhost:3000>:

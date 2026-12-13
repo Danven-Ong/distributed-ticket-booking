@@ -90,16 +90,9 @@ relay (14–17 records/s) sets burst latency.
 Requires Docker Desktop and PowerShell 7. From the repository root:
 
 ```powershell
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+if (-not (Test-Path .env)) { cp .env.example .env }
 docker compose --profile app up --build --detach --wait
-./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced `
-  -BookingContainer (docker compose ps -q postgres) `
-  -InventoryContainer (docker compose ps -q inventory-db)
-# Use the values chosen in .env.
-$env:CATALOG_OPERATOR_TOKEN = 'replace-catalog-operator-token'
-$env:INVENTORY_READ_TOKEN = 'replace-inventory-read-token'
-./.github/scripts/catalog-smoke.ps1
-./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
+./scripts/demo.ps1   # publishes a concert, then buys and cancels a ticket
 ```
 
 Demo data: one concert with six seats, users `alice`/`bob`, password `demo-password`.
