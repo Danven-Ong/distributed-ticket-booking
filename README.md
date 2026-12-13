@@ -40,17 +40,27 @@ Kafka hop, the provider call and the Reporting projection, with the log lines of
 - **Private by default:** error messages, raw URLs and SQL values never leave a service,
   and metrics are served on a port Compose never publishes.
 
-OpenTelemetry (Micrometer) → Collector → Tempo (traces), Loki (logs), Prometheus
-(metrics) → Grafana. See [observability](docs/SYSTEM_DESIGN.md#observability).
+Details: [observability](docs/SYSTEM_DESIGN.md#observability).
+
+## Deployed on Azure
+
+Terraform provisions one Ubuntu VM in Azure (virtual network, firewall, public IP) and
+cloud-init installs Docker; the whole stack then runs there under Compose. Only SSH is open,
+and only from one IP: the app and Grafana are reached through an SSH tunnel. Deployed,
+smoke-tested end to end, traced in Grafana, then destroyed with `terraform destroy`.
+
+![A checkout trace from the Azure VM: Booking calls Inventory inside one trace](docs/images/azure/03c-booking-calls-inventory.png)
+
+Steps and screenshots: [infra/azure](infra/azure/README.md).
 
 ## Architecture
 
 Each service owns its database. Nothing depends on Reporting.
 
-![Architecture: services coordinate through Kafka, each with its own database](docs/architecture.svg)
+![Architecture: services coordinate through Kafka, each with its own database; traces, logs and metrics flow to Grafana](docs/architecture.svg)
 
 Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, OpenTelemetry, Grafana,
-Tempo, Loki, Prometheus, JUnit and Testcontainers, GitHub Actions.
+Tempo, Loki, Prometheus, JUnit and Testcontainers, GitHub Actions, Terraform, Azure.
 
 For data models, the checkout and cancellation flows, the checkout lifecycle and the
 messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
@@ -71,9 +81,9 @@ Single Kafka broker on a 16 GB laptop, worst of three runs
 
 No run found a duplicate allocation, charge, refund or receipt.
 
-**Limits:** runs locally only (Compose, one broker), not yet deployed. Payments are
-simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox relay
-(14–17 records/s) sets burst latency.
+**Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
+yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox
+relay (14–17 records/s) sets burst latency.
 
 ## Quick start
 
@@ -125,3 +135,5 @@ image scans.
 - [API reference](docs/api.md): endpoints, authentication and errors.
 - [Operations](scripts/README.md): repair, replay, offsets, upgrades and the cutover for
   data from before Inventory owned allocation.
+- [Infrastructure](infra/azure/README.md): Terraform for an Azure VM, deploy, tunnel and
+  teardown, with screenshots of a verified run.

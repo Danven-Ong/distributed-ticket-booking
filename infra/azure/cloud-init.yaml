@@ -1,0 +1,10 @@
+#cloud-config
+# Runs once, on the VM's first boot: Docker with the Compose plugin, and PowerShell for the repository's scripts.
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+runcmd:
+  - usermod -aG docker azureuser
+  - systemctl enable --now docker
+  - snap install powershell --classic
