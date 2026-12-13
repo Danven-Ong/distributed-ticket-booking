@@ -1,8 +1,34 @@
 # Distributed Ticket Booking System
 
+[![CI](https://github.com/Danven-Ong/distributed-ticket-booking/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Danven-Ong/distributed-ticket-booking/actions/workflows/ci.yml)
+
 Assigned-seat ticket booking built as independent Java/Spring Boot services that
 coordinate over Kafka. Seats are never double-booked, a checkout settles correctly
 through crashes, outages and lost messages, and each of those cases is tested.
+
+**Stack:** Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, OpenTelemetry,
+Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terraform, Azure.
+
+## Highlights
+
+- **Event-driven microservices:** four Spring Boot services, each with its own PostgreSQL
+  database, coordinated over Kafka by a saga with a transactional outbox.
+- **Correct under failure:** exactly-once effects, idempotent APIs, and timed drills for
+  crashes, outages and lost messages.
+- **Distributed tracing:** OpenTelemetry traces across HTTP and Kafka, with logs and metrics,
+  in Grafana.
+- **Infrastructure as Code:** Terraform deploys the stack to Azure with only SSH exposed.
+- **CI pipeline:** GitHub Actions runs 400+ tests against real PostgreSQL and Kafka
+  (Testcontainers), black-box system tests, container smokes and image scans in parallel.
+
+## Architecture
+
+Each service owns its database. Nothing depends on Reporting.
+
+![Architecture: services coordinate through Kafka, each with its own database; traces, logs and metrics flow to Grafana](docs/architecture.svg)
+
+For data models, the checkout and cancellation flows, the checkout lifecycle and the
+messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
 
 ## What it does
 
@@ -17,15 +43,35 @@ through crashes, outages and lost messages, and each of those cases is tested.
 
 ## How it stays correct
 
-- **Exactly-once effects:** transactional outbox, per-stream sequences and receipts apply
-  each message once per database.
-- **No head-of-line blocking:** a message that arrives early parks, and its partition
-  keeps flowing.
-- **Visible failures:** bad messages are quarantined and replayable. Consumers never pick
-  their own start offset, so a lost position is refused and reported, not skipped.
-- **Repair tools:** a message Kafka lost is resent from the producer's outbox or, once
-  gone everywhere, acknowledged lost behind guards.
+- **Exactly-once effects:** a transactional outbox and per-message receipts make each
+  message take effect once, even when Kafka delivers it twice.
+- **No head-of-line blocking:** a message that arrives out of order waits aside, and the rest
+  of its partition keeps flowing.
+- **Visible failures:** bad messages are quarantined and can be replayed. A consumer that
+  lost its place in Kafka stops and reports it instead of silently skipping messages.
+- **Repair tools:** a message Kafka lost is resent from the sender's outbox or, if it is gone
+  everywhere, marked lost by an operator under strict checks.
 - **Saga recovery:** retries keep their original IDs, and silence never triggers a refund.
+
+## Verified failure drills
+
+Single Kafka broker on a 16 GB laptop, worst of three runs
+([details](docs/SYSTEM_DESIGN.md#testing)):
+
+| Drill | Result |
+| --- | --- |
+| Crash at each of 8 messaging points | All converged within 2.6 s of restart |
+| Kafka paused 60 s under load | Backlog drained 25.1 s after unpause; admitted checkouts confirmed |
+| Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s, 1.2 s after restart |
+| 120 checkouts in 20 s | All terminal by 55 s (p95 52.8 s) |
+| Kafka deletes unread messages | Partition refused, others flow; settled by resend or acknowledgement |
+| Reporting rebuilt offline | Totals exact |
+
+No run found a duplicate allocation, charge, refund or receipt.
+
+**Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
+yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox
+relay (14–17 records/s) sets burst latency.
 
 ## Observability
 
@@ -52,38 +98,6 @@ smoke-tested end to end, traced in Grafana, then destroyed with `terraform destr
 ![A checkout trace from the Azure VM: Booking calls Inventory inside one trace](docs/images/azure/03c-booking-calls-inventory.png)
 
 Steps and screenshots: [infra/azure](infra/azure/README.md).
-
-## Architecture
-
-Each service owns its database. Nothing depends on Reporting.
-
-![Architecture: services coordinate through Kafka, each with its own database; traces, logs and metrics flow to Grafana](docs/architecture.svg)
-
-Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, OpenTelemetry, Grafana,
-Tempo, Loki, Prometheus, JUnit and Testcontainers, GitHub Actions, Terraform, Azure.
-
-For data models, the checkout and cancellation flows, the checkout lifecycle and the
-messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
-
-## Verified failure drills
-
-Single Kafka broker on a 16 GB laptop, worst of three runs
-([details](docs/SYSTEM_DESIGN.md#testing)):
-
-| Drill | Result |
-| --- | --- |
-| Crash at each of 8 messaging points | All converged within 2.6 s of restart |
-| Kafka paused 60 s under load | Backlog drained 25.1 s after unpause; admitted checkouts confirmed |
-| Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s, 1.2 s after restart |
-| 120 checkouts in 20 s | All terminal by 55 s (p95 52.8 s) |
-| Kafka deletes unread messages | Partition refused, others flow; settled by resend or acknowledgement |
-| Reporting rebuilt offline | Totals exact |
-
-No run found a duplicate allocation, charge, refund or receipt.
-
-**Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
-yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox
-relay (14–17 records/s) sets burst latency.
 
 ## Quick start
 
