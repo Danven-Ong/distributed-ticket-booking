@@ -11,6 +11,23 @@ Non-goals: real charges, card storage or notifications; partial cancellation,
 transfer or dynamic pricing; editing published Catalog data; production HA on the
 local single-broker stack.
 
+**Contents:** [Architecture](#architecture) · [Data models](#data-models) ·
+[Core flows](#core-flows) · [Kafka contracts](#kafka-contracts) ·
+[Reliability patterns](#reliability-patterns) · [Observability](#observability) ·
+[Testing](#testing)
+
+**Terms used below**
+
+| Term | Meaning |
+| --- | --- |
+| Outbox | A table where a service saves outgoing messages in the same transaction as its change; a relay then publishes them to Kafka |
+| Receipt | A record that a message was applied, so a redelivered copy is skipped |
+| Stream sequence | A per-producer, per-aggregate counter; consumers apply that stream's messages in order |
+| Parked | A message that arrived before its predecessor, set aside so the rest of its partition keeps flowing |
+| Quarantine | A stored copy of a message that could not be applied (malformed, unsupported or conflicting), kept for replay or resolution |
+| Fact | The complete current state of a checkout or payment, published for Reporting |
+| Binding | The identities and terms a command commits to (owner, seats, prices, Catalog version); reusing them with changes is a conflict |
+
 ## Architecture
 
 ```mermaid
@@ -297,8 +314,8 @@ sequenceDiagram
     B-->>Customer: Observed Inventory state
 ```
 
-Inventory reserves all 1–6 seats or none. Commands older than 30 seconds are
-rejected. The deadline is set once, at min(decision + 300 s, request + 298 s, event
+Inventory reserves all 1–6 seats or none. Commands older than 28 seconds (30 s less
+2 s for clock skew) are rejected as `COMMAND_TOO_OLD`. The deadline is set once, at min(decision + 300 s, request + 298 s, event
 start), and retries never extend it. Live reads return 503 while Inventory is down.
 
 ### Checkout and finalization
@@ -374,11 +391,12 @@ sequenceDiagram
     B-->>Customer: CANCELLED, refund REFUNDED
 ```
 
-Inventory checks the cutoff under lock using database time. Rejection leaves the booking
-`CONFIRMED`; an unknown result stays `CANCELLING`. The same refund path compensates a
-checkout whose payment was captured too late or whose finalization was rejected. An owed
-refund is never refused for the hold deadline, unknown provider outcomes are reconciled
-with the same IDs, and a slow refund never reverses an accepted cancellation.
+- Inventory checks the event cutoff under lock, using database time. A rejection leaves
+  the booking `CONFIRMED`; an unknown result stays `CANCELLING`.
+- The same refund path compensates a checkout whose payment was captured too late or whose
+  finalization was rejected.
+- An owed refund is never refused for the hold deadline, unknown provider outcomes are
+  reconciled with the same IDs, and a slow refund never reverses an accepted cancellation.
 
 ### Checkout lifecycle
 
@@ -400,11 +418,13 @@ stateDiagram-v2
     CANCELLING --> CANCELLED: seats released, refund requested
 ```
 
-Stalled steps are reconciled with their original IDs: up to 24 status queries, then
-`ACTION_REQUIRED`. Silence or NOT_FOUND never proves failure, so nothing is compensated
-without a definitive answer. If Booking only gave up waiting, a later authoritative answer
-resumes the checkout; an inconsistency waits for a person. Stale results never release a
-replacement allocation.
+Stalled steps are reconciled with their original IDs:
+- Up to 24 status queries, then `ACTION_REQUIRED`.
+- Silence or NOT_FOUND never proves failure, so nothing is compensated without a
+  definitive answer.
+- If Booking only gave up waiting, a later authoritative answer resumes the checkout; an
+  inconsistency waits for a person.
+- Stale results never release a replacement allocation.
 
 ## Kafka contracts
 
@@ -420,25 +440,29 @@ SHA-256 over canonical UTF-8 JSON.
 | Checkout facts (`booking.facts.v1`, every version retained) | Booking → Reporting | Checkout ID |
 | Payment facts (`payment.facts.v1`, every version retained) | Payment → Reporting | Payment ID |
 
-Envelopes carry message/operation IDs, schema version, producer, aggregate sequence,
-correlation/causation and source time. Commands bind owner, terms and related
-identities; reusing an identity with changed terms is a conflict. Local Kafka has
-one broker and three partitions per topic.
+Local Kafka has one broker and three partitions per topic.
 
-Every command's outcome is stored, including definitive rejections, so a retry gets the
-same answer. Payment emits one `PaymentStateChanged` per stored version change; a status
-query is read-only, and absent work is `UNKNOWN`, never a rejection. A checkout's Payment
-and Inventory commands use separate sequences.
+**Envelope.** Every message carries message and operation IDs, schema version, producer,
+aggregate sequence, correlation and causation IDs, and source time.
 
-**Facts** carry complete current state and are staged in the same transaction as each
-change. Their sequence is a per-key version: consumers keep the highest, ignore duplicates
-and older versions, quarantine different content at the same version, and never wait for
-gaps. Fact topics keep every version, so a rebuild replays full history. The relay sends
-workflow messages before facts, and no service coordinates from facts.
+**Commands**
+- Each binds its owner, terms and related identities; reusing an identity with changed
+  terms is a conflict.
+- Every outcome is stored, including definitive rejections, so a retry gets the same answer.
+- A checkout's Payment and Inventory commands use separate sequences.
+- Payment emits one `PaymentStateChanged` per stored version change. A status query is
+  read-only, and absent work is `UNKNOWN`, never a rejection.
 
-**Reporting** applies each fact with a version-fenced upsert and computes reports at read
-time in one snapshot, so several payment attempts never multiply a booking. A source is
-STALE when its consumer lags for over 30 s. The
+**Facts**
+- Each carries complete current state and is staged in the same transaction as the change.
+- Its sequence is a per-key version: consumers keep the highest, ignore duplicates and
+  older versions, quarantine different content at the same version, and never wait for gaps.
+- Fact topics keep every version, so a rebuild replays full history.
+- The relay sends workflow messages before facts, and no service coordinates from facts.
+
+**Reporting** applies each fact with an upsert that only moves to a newer version, and
+computes reports at read time in one snapshot, so several payment attempts never multiply
+a booking. A source is STALE when its consumer lags for over 30 s. The
 [offline rebuild](../scripts/README.md#reporting-rebuild) resets the group before
 truncating, so an interrupted rebuild replays harmlessly.
 
@@ -474,16 +498,20 @@ aggregates on its partition keep flowing; parked messages apply in order once th
 fills. No sequence is skipped.
 
 **Lost sequences.** If Kafka deleted a message unread, the operator resends it from the
-producer's outbox. Only when it is gone everywhere may they acknowledge it lost; the
-consumer accepts that only if the stream is exactly one short, a later message is parked,
-the gap is over 15 minutes old and no quarantined row could be the message. A late copy
-of an acknowledged sequence is quarantined.
+producer's outbox. Only when it is gone everywhere may they acknowledge it lost, and the
+consumer accepts that only if all of these hold:
+- the stream is exactly one message short;
+- a later message is parked;
+- the gap is over 15 minutes old;
+- no quarantined row could be the missing message.
 
-**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`). A
-new partition starts at the log start; a partition whose position is lost, or whose unread
-records were deleted, is paused, logged and reported DOWN while the others keep flowing,
-until an operator acknowledges the loss with
-[`messaging-offsets.ps1`](../scripts/README.md#consumer-positions).
+A late copy of an acknowledged sequence is quarantined.
+
+**Start positions.** Consumers never choose where to start (`auto.offset.reset=none`).
+- A new partition starts at the log start.
+- A partition whose position is lost, or whose unread records were deleted, is paused,
+  logged and reported DOWN while the others keep flowing, until an operator acknowledges
+  the loss with [`messaging-offsets.ps1`](../scripts/README.md#consumer-positions).
 
 **Retention.** Maintenance deletes expired messaging history in bounded batches:
 
@@ -506,7 +534,7 @@ bearer tokens; customer APIs use sessions and CSRF protection.
 
 ## Observability
 
-Every service records OpenTelemetry traces through Micrometer: one span per HTTP request,
+Booking, Inventory, Payment and Reporting record OpenTelemetry traces through Micrometer: one span per HTTP request,
 SQL statement, outgoing HTTP call, Kafka publish and Kafka delivery. A W3C `traceparent`
 carries the context between processes.
 
@@ -565,8 +593,14 @@ the only tracing header on Kafka records.
 `spanId` and the request or message IDs from the logging context, so a trace leads to its
 log lines. Local runs keep plain text.
 
-**Export** is off by default (`OTEL_EXPORT_ENABLED=false`): spans, propagation and stored
-context still work, but nothing is sent anywhere until a collector is configured.
+**Stack.** The Compose `observability` profile runs it. With `OTEL_EXPORT_ENABLED=true`,
+services send traces over OTLP to an OpenTelemetry Collector, which strips exception text
+and raw URLs again and forwards them to Tempo; it also reads the services' JSON log lines
+from Docker's log files into Loki. Prometheus scrapes each service's metrics from a
+management port (9464) that Compose never publishes. Grafana, bound to localhost, has
+Tempo, Loki and Prometheus as data sources, with trace-to-log links and an overview
+dashboard. Export is off by default; spans, propagation and stored context still work
+without it.
 
 ## Testing
 
@@ -589,19 +623,27 @@ set; no deployment sets them.
 per-second samples to `.cache/acceptance/`. Measured on a single broker on a 16 GB
 laptop, service heaps 256 MB, three runs each (worst of three shown):
 
-| Scenario | Target | Measured (worst of three) |
+| Scenario | Target | Result (worst of three) |
 | --- | --- | --- |
-| A1 crash at each of four messaging points, holds and payments | Converges, no duplicates | All 8 converged within 2.6 s of restart; a relay crash puts the message on Kafka twice (resent after its 30 s lease), applied once |
-| A2 Kafka paused 60 s under 1 checkout/s | Drained within 30 s of unpause; admitted checkouts terminal within 120 s | Drained 25.1 s after unpause; all 45 admitted checkouts confirmed by 24.0 s; 35 holds requested early rejected `COMMAND_TOO_OLD` |
-| A3a Payment stopped 60 s, 10 checkouts in flight | Pending, no refund; terminal within 60 s of restart | All pending, no refunds; all confirmed 6.6 s after restart |
-| A3b Inventory stopped 60 s, holds and 5 finalizations in flight | Expired holds rejected, never stale; finalizations complete | Finalizations held `FINALIZATION_PENDING`, confirmed 3.0 s after restart; early holds rejected, late holds allocated on fresh time |
-| A3c Reporting stopped during 30 checkouts | Checkouts unaffected; caught up within 30 s | All confirmed (p95 2.5 s); reconciled 1.2 s after restart |
-| A4 120 checkouts in 20 s, 20 cancelled, 3 already reconciling | All terminal within 120 s of the last submission | All terminal by 55.0 s; p50 43.2 s, p95 52.8 s; Booking outbox peak 352 (oldest 50.2 s); drained 0.6 s after |
-| A6 Reporting after A4, then offline rebuild | Equal to Booking and Payment before and after | Exact (103 confirmed, 20 cancelled, captured and refunded amounts); FRESH 5.0 s after the rebuild restart |
-| A5 quarantined command, parked successors, replay (fast suite) | Unrelated traffic within grace + 10 s; replay drains in order | Unrelated checkout applied in 29 ms; replay drained the parked successors in sequence |
-| A7 records deleted unread (fast suite), two variants | Partition refused, health DOWN, others flow; reset resumes; the lost stream is settled by Resend or AcknowledgeLost | As targeted; Kafka lost two results of the checkout; resending them from Payment's outbox, or (outbox cleaned) acknowledging each lost, drained the parked results: CONFIRMED, one charge |
+| A1 Crash at each of 4 messaging points, for holds and payments | Converges, no duplicates | All 8 converged within 2.6 s of restart |
+| A2 Kafka paused 60 s at 1 checkout/s | Drains within 30 s; admitted checkouts finish within 120 s | Drained 25.1 s after unpause; all 45 admitted checkouts confirmed by 24.0 s |
+| A3a Payment stopped 60 s, 10 checkouts in flight | Pending, no refunds; finish within 60 s of restart | No refunds; all confirmed 6.6 s after restart |
+| A3b Inventory stopped 60 s, holds and 5 finalizations in flight | Expired holds rejected; finalizations complete | Finalizations confirmed 3.0 s after restart |
+| A3c Reporting stopped during 30 checkouts | Checkouts unaffected; caught up within 30 s | Checkouts p95 2.5 s; caught up 1.2 s after restart |
+| A4 120 checkouts in 20 s, 20 cancelled | All finish within 120 s of the last | All finished by 55.0 s (p50 43.2 s, p95 52.8 s) |
+| A5 Quarantined command with parked successors (fast suite) | Other traffic flows; replay drains in order | Unrelated checkout applied in 29 ms; drained in order |
+| A6 Reporting after A4, then offline rebuild | Equals Booking and Payment before and after | Exact; FRESH 5.0 s after the rebuild |
+| A7 Records deleted unread (fast suite) | Partition refused, others flow; lost stream settled | As targeted: CONFIRMED, one charge |
 
 No run found a duplicate allocation, charge, refund or receipt.
+
+- **A1:** a relay crash puts the message on Kafka twice (resent after its 30 s lease); it is applied once.
+- **A2:** 35 holds requested early in the outage were rejected `COMMAND_TOO_OLD`.
+- **A3b:** finalizations waited in `FINALIZATION_PENDING`; holds requested early were rejected, later ones were allocated on fresh time.
+- **A4:** 3 checkouts were already reconciling. Booking's outbox peaked at 352 rows (oldest 50.2 s) and drained 0.6 s after the burst.
+- **A5:** the target for unrelated traffic was the 30 s grace plus 10 s.
+- **A6:** 103 confirmed, 20 cancelled, and captured and refunded amounts all match.
+- **A7:** two variants. Kafka lost two results of one checkout; resending them from Payment's outbox or, once the outbox was cleaned, acknowledging each one lost drained the parked results. The partition reported health DOWN until reset.
 
 **Tracing tests.** Run against a real OpenTelemetry SDK, PostgreSQL and the services'
 own wiring; each check was also run with its rule removed, to confirm it fails.
@@ -613,10 +655,7 @@ own wiring; each check was also run with its rule removed, to confirm it fails.
 | [`TelemetryFiltersTest`](../libs/kafka-messaging/src/test/java/com/danven/messaging/TelemetryFiltersTest.java) | The noise filter's rules, including SQL under a dropped scheduler tick; the privacy filter removes messages, URLs, bound values and error descriptions and keeps the error type |
 | `InventoryServiceClientTest`, `ProviderClientTest` | Closing an instrumented HTTP client closes the real JDK client underneath |
 
-Inventory refuses a hold command older than 28 seconds, so outages longer than that
-reject the holds requested early in them (`COMMAND_TOO_OLD`) rather than allocate late.
-Booking's relay is the slowest publisher (14-17 records/s on this machine), so under a
-burst its outbox, not Kafka or the consumers, sets latency. A workflow message Kafka
-deletes unread leaves its aggregate's later messages parked until an operator resends it
-from the producer's outbox or, once that copy is gone too, acknowledges it lost
-([consumer positions](../scripts/README.md#consumer-positions)).
+Because of the 28-second hold limit, outages longer than that reject the holds requested
+early in them rather than allocate late. Booking's relay is the slowest publisher (14–17
+records/s on this machine), so under a burst its outbox, not Kafka or the consumers, sets
+latency.

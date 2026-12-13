@@ -23,9 +23,14 @@ Thumbs.db
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfvars
+!*.tfvars.example
 crash.log
 
 # Local runtime data and backups; publish reviewed synthetic evidence deliberately
 /runs/
 /local-data/
 /backups/
+
+# Code archive copied to the Azure VM (infra/azure/README.md)
+/app.tar.gz

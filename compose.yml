@@ -395,7 +395,7 @@ services:
       - ./ops/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana-data:/var/lib/grafana
     depends_on: [prometheus, tempo, loki]
-    mem_limit: 192m
+    mem_limit: 512m
     restart: unless-stopped
 volumes:
   kafka-data:
