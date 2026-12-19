@@ -656,6 +656,6 @@ own wiring; each check was also run with its rule removed, to confirm it fails.
 | `InventoryServiceClientTest`, `ProviderClientTest` | Closing an instrumented HTTP client closes the real JDK client underneath |
 
 Because of the 28-second hold limit, outages longer than that reject the holds requested
-early in them rather than allocate late. Booking's relay is the slowest publisher (14–17
-records/s on this machine), so under a burst its outbox, not Kafka or the consumers, sets
-latency.
+early in them rather than allocate late. In the burst drill Booking's relay published 14–17
+records/s and its outbox held the longest message backlog. Under steady load the limit is
+Payment's worker, at about 1.75 purchases per second ([performance baseline](PERFORMANCE.md)).
