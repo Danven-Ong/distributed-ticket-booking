@@ -1,0 +1,21 @@
+# Added to the main compose.yml by run.ps1, for the throwaway load-test project only. No service setting changes.
+x-query-timings: &query-timings
+  # Times SQL statements and disk flushes, so the report can split the relay's work into claim, send and mark.
+  command: [postgres, -c, shared_preload_libraries=pg_stat_statements, -c, track_wal_io_timing=on]
+services:
+  postgres:
+    <<: *query-timings
+  inventory-db:
+    <<: *query-timings
+  payment-db:
+    <<: *query-timings
+  k6:
+    profiles: [load]
+    image: grafana/k6:2.4.0
+    user: '0'
+    environment:
+      BASE_URL: http://app:8080
+      K6_NO_USAGE_REPORT: 'true'
+    volumes:
+      - ./load-tests:/scripts:ro
+      - ./.cache/load-tests:/results
