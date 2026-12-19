@@ -70,8 +70,9 @@ Single Kafka broker on a 16 GB laptop, worst of three runs
 No run found a duplicate allocation, charge, refund or receipt.
 
 **Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
-yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. Booking's outbox
-relay (14–17 records/s) sets burst latency.
+yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. One laptop completes
+about 1.75 purchases per second, limited by Payment's background worker
+([performance baseline](docs/PERFORMANCE.md)).
 
 ## Observability
 
@@ -139,6 +140,7 @@ image scans.
 ## Documentation
 
 - [System design](docs/SYSTEM_DESIGN.md): ownership, workflows, messaging and recovery.
+- [Performance baseline](docs/PERFORMANCE.md): load test results, the current limits and how to rerun.
 - [API reference](docs/api.md): endpoints, authentication and errors.
 - [Operations](scripts/README.md): repair, replay, offsets, upgrades and the cutover for
   data from before Inventory owned allocation.
