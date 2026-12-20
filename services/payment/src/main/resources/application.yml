@@ -77,6 +77,8 @@ payment:
   provider-url: ${PROVIDER_URL:http://localhost:8081}
   provider-token: ${PROVIDER_TOKEN:local-simulator-only}
   recovery-budget: PT2M
+  # Payments settled with the provider at once; each worker rests for poll-delay-ms only when none is due.
+  workers: ${PAYMENT_WORKERS:5}
   poll-delay-ms: 500
 # Kafka is Payment's only command driver, so messaging is always on (shared kafka-messaging library keys).
 messaging:

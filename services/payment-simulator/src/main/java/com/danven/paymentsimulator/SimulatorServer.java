@@ -26,6 +26,7 @@ public final class SimulatorServer implements AutoCloseable {
     private final ObjectMapper json = new ObjectMapper();
     private final String token;
     private final boolean faultsEnabled;
+    private final int responseDelayMillis;
     private final AtomicReference<Fault> next = new AtomicReference<>(new Fault("SUCCESS", 0, false, false));
 
     /**
@@ -33,11 +34,19 @@ public final class SimulatorServer implements AutoCloseable {
      * @param port listening port, zero for an ephemeral test port
      * @param token shared local service credential
      * @param faultsEnabled enables authenticated operator-only next-submission fault controls
+     * @param responseDelayMillis wait before handling each payment request, 0 to 10000, so load tests can imitate a real
+     *     provider's response time
      * @throws IOException if binding the HTTP server fails
      */
-    public SimulatorServer(DataSource source, int port, String token, boolean faultsEnabled) throws IOException {
+    public SimulatorServer(
+            DataSource source, int port, String token, boolean faultsEnabled, int responseDelayMillis)
+            throws IOException {
+        if (responseDelayMillis < 0 || responseDelayMillis > 10000) {
+            throw new IllegalArgumentException("SIMULATOR_RESPONSE_DELAY_MS must be 0 to 10000");
+        }
         this.token = Objects.requireNonNull(token);
         this.faultsEnabled = faultsEnabled;
+        this.responseDelayMillis = responseDelayMillis;
         Flyway.configure()
                 .dataSource(source)
                 .locations("classpath:db/simulator")
@@ -88,6 +97,9 @@ public final class SimulatorServer implements AutoCloseable {
                 if (segments.length < 3 || segments.length > 4 || !segments[1].equals("payments")) {
                     respond(exchange, 404, Map.of());
                     return;
+                }
+                if (responseDelayMillis > 0) {
+                    Thread.sleep(responseDelayMillis);
                 }
                 UUID id = UUID.fromString(segments[2]);
                 boolean refund = segments.length == 4 && segments[3].equals("refund");
@@ -184,6 +196,8 @@ public final class SimulatorServer implements AutoCloseable {
                                 payment.status()));
             } catch (IllegalArgumentException e) {
                 respond(exchange, 400, Map.of("error", "Invalid simulator request"));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt(); // Shutting down; the caller sees a lost response.
             } catch (RuntimeException e) {
                 respond(exchange, 503, Map.of("error", "Simulator unavailable"));
             }

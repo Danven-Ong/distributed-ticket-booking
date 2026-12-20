@@ -135,7 +135,8 @@ arrives, then turns STALE.
 ## Provider simulator
 
 Base: `http://localhost:8081`. Requires bearer `PROVIDER_TOKEN` (Compose:
-`SIMULATOR_TOKEN`), except for health.
+`SIMULATOR_TOKEN`), except for health. `SIMULATOR_RESPONSE_DELAY_MS` (default 0) delays every
+payment reply, to imitate a real provider under load.
 
 | Method and path | Contract |
 | --- | --- |

@@ -26,7 +26,8 @@ public final class SimulatorApplication {
                         source,
                         Integer.parseInt(System.getenv().getOrDefault("SIMULATOR_PORT", "8081")),
                         required("SIMULATOR_TOKEN"),
-                        Boolean.parseBoolean(System.getenv().getOrDefault("SIMULATOR_FAULTS_ENABLED", "false")));
+                        Boolean.parseBoolean(System.getenv().getOrDefault("SIMULATOR_FAULTS_ENABLED", "false")),
+                        Integer.parseInt(System.getenv().getOrDefault("SIMULATOR_RESPONSE_DELAY_MS", "0")));
         Runtime.getRuntime()
                 .addShutdownHook(
                         new Thread(

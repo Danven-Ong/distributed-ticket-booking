@@ -361,6 +361,12 @@ A definitive finalization rejection after payment starts a [refund](#cancellatio
 missing result stays pending and is reconciled. Only a confirmed decline permits
 another payment attempt within the original deadline.
 
+Payment saves each charge or refund first, then a fixed number of workers (`PAYMENT_WORKERS`,
+default 5) settle them with the provider, one each at a time. A worker leases a payment for
+5 seconds, holds no database connection during the provider call, and rests only when nothing
+is due or after an error. If a lease runs out because a worker crashed or was slow, another
+worker asks again with the same payment ID, so the provider charges once.
+
 ### Cancellation and refunds
 
 ```mermaid
@@ -657,5 +663,5 @@ own wiring; each check was also run with its rule removed, to confirm it fails.
 
 Because of the 28-second hold limit, outages longer than that reject the holds requested
 early in them rather than allocate late. In the burst drill Booking's relay published 14–17
-records/s and its outbox held the longest message backlog. Under steady load the limit is
-Payment's worker, at about 1.75 purchases per second ([performance baseline](PERFORMANCE.md)).
+records/s and its outbox held the longest message backlog. Under steady load it is
+also the first limit, above 8 purchases per second ([performance](PERFORMANCE.md)).
