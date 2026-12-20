@@ -13,6 +13,9 @@ param(
     # 0 means enough events for every planned purchase.
     [int]$Events = 0,
     [int]$Accounts = 200,
+    # Payments settled at once, and the fake provider's delay per call (a payment makes two calls).
+    [ValidateRange(1, 50)][int]$Workers = 5,
+    [ValidateRange(0, 1500)][int]$ProviderDelayMs = 0,
     # The most customers in progress at once in one stage.
     [int]$MaxCustomers = 1500,
     [string]$ProjectName = 'ticket-booking-load',
@@ -40,6 +43,8 @@ $ports = @{ APP_PORT = 18080; SIMULATOR_PORT = 18081; PAYMENT_PORT = 18082; INVE
 $settings = @{ OTEL_EXPORT_ENABLED = 'false' }
 foreach ($line in Get-Content .env.example) { if ($line -match '^([A-Z_]+)=(.*)$') { $settings[$Matches[1]] = $Matches[2] } }
 foreach ($name in $ports.Keys) { $settings[$name] = "$($ports[$name])" }
+$settings.PAYMENT_WORKERS = "$Workers"
+$settings.SIMULATOR_RESPONSE_DELAY_MS = "$ProviderDelayMs"
 $saved = @{}
 foreach ($name in $settings.Keys) {
     $saved[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -78,8 +83,8 @@ function Get-SwapPages { $total = 0L; docker exec $containers.prometheus grep -E
 $defaults = @{
     Smoke  = @{ Rates = @(1); Stage = 60; Warmup = 15; Rounds = 1 }
     Browse = @{ Rates = @(25, 50, 100, 200, 400); Stage = 60; Warmup = 45; Rounds = 1 }
-    Limit  = @{ Rates = @(0.5, 1, 1.25, 1.5, 1.75, 2, 2.5); Stage = 90; Warmup = 60; Rounds = 1 }
-    Steady = @{ Rates = @(1.2, 1.7, 2.3); Stage = 240; Warmup = 45; Rounds = 3 }
+    Limit  = @{ Rates = @(2, 4, 6, 8, 10, 12); Stage = 60; Warmup = 60; Rounds = 1 }
+    Steady = @{ Rates = @(8, 11); Stage = 180; Warmup = 45; Rounds = 3 }
     Mixed  = @{ Rates = @(1.2); Stage = 240; Warmup = 45; Rounds = 1 }
 }[$Test]
 if (-not $Rates) { $Rates = $defaults.Rates }
@@ -108,7 +113,7 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $out = New-Item -ItemType Directory -Force ".cache/load-tests/$stamp-$($Test.ToLower())"
 $reports = @()
 try {
-    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned)..."
+    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Workers payment workers, provider delay $ProviderDelayMs ms)..."
     Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka simulator app inventory payment reporting prometheus
     $containers = @{}
     foreach ($service in $databases.Keys) { $containers[$service] = docker @compose ps -q $databases[$service] }
@@ -242,7 +247,7 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
                 $browse["$($Matches[1]) $($Matches[2])"] = [ordered]@{ count = $v.count; ms_p50 = [math]::Round($v.'p(50)', 1); ms_p95 = [math]::Round($v.'p(95)', 1); ms_p99 = [math]::Round($v.'p(99)', 1); failed = $failed }
             }
         }
-        $report = [ordered]@{ test = $Test; run = $run.Name; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
+        $report = [ordered]@{ test = $Test; run = $run.Name; workers = $Workers; provider_delay_ms = $ProviderDelayMs; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
             swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse }
         $report | ConvertTo-Json -Depth 8 | Set-Content "$folder/report.json"
         $reports += $report
