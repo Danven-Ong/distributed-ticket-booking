@@ -120,6 +120,7 @@ class CheckoutIT {
     @Autowired ObjectMapper json;
     @Autowired DataSource source;
     @Autowired CheckoutService service;
+    @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
     @Autowired PaymentWorkflowService workflow;
     @Autowired KafkaListenerEndpointRegistry listeners;
     ConfigurableApplicationContext second;
@@ -259,6 +260,35 @@ class CheckoutIT {
             assertThat(count("booking.confirmed_booking", "checkout_id", checkout)).isEqualTo(1);
             assertThat(jdbc.queryForObject("SELECT to_regclass('booking.payment_attempt') IS NULL", Boolean.class))
                     .isTrue();
+        }
+    }
+
+    @Test
+    void statusReadDoesNotScanEveryCheckoutsOperations() throws Exception {
+        try (var alice = new Browser("alice", port)) {
+            UUID checkout = id(tree(alice.create(hold(alice, 1), key())));
+            awaitCheckout(alice, checkout, "CONFIRMED");
+            UUID owner = jdbc.queryForObject("SELECT owner_id FROM booking.checkout WHERE id=?", UUID.class, checkout);
+            new org.springframework.transaction.support.TransactionTemplate(transactions)
+                    .executeWithoutResult(
+                            s -> {
+                                s.setRollbackOnly();
+                                jdbc.update(
+                                        "INSERT INTO booking.inventory_operation(id,owner_id,kind,aggregate_type,aggregate_id,"
+                                                + "hold_id,checkout_id,catalog_version,content_hash,command,outcome)"
+                                                + " SELECT gen_random_uuid(),?,'Fixture','hold',gen_random_uuid(),"
+                                                + "gen_random_uuid(),gen_random_uuid(),1,'h','{}','ACCEPTED'"
+                                                + " FROM generate_series(1,5000)",
+                                        owner);
+                                jdbc.execute("ANALYZE booking.inventory_operation");
+                                String read =
+                                        "SELECT seq_tup_read FROM pg_stat_xact_user_tables WHERE relid='booking.inventory_operation'::regclass";
+                                long before = jdbc.queryForObject(read, Long.class);
+                                assertThat(service.get(owner, checkout).status()).isEqualTo("CONFIRMED");
+                                assertThat(jdbc.queryForObject(read, Long.class) - before)
+                                        .as("rows scanned for one status read")
+                                        .isZero();
+                            });
         }
     }
 

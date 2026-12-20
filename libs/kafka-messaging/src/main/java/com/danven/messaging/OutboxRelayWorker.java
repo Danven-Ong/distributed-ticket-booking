@@ -15,6 +15,9 @@ import java.util.concurrent.TimeUnit;
 /**
  * Bounded outbox publisher; every send is outside DB locks and keeps the persisted key, bytes and identity. Registered
  * by {@link MessagingAutoConfiguration}.
+ *
+ * <p>Messages go out one at a time, in bounded batches. A full batch is followed at once by the next one; the relay
+ * rests for {@code messaging.relay-delay-ms} only when nothing is waiting or after an error.
  */
 public class OutboxRelayWorker {
     private static final Logger log = LoggerFactory.getLogger(OutboxRelayWorker.class);
@@ -28,7 +31,7 @@ public class OutboxRelayWorker {
     /**
      * @param messages service-owned outbox claim/fencing transactions
      * @param publisher managed byte publisher
-     * @param maxRecords finite claim count per invocation, between 1 and 16
+     * @param maxRecords finite claim count per batch, between 1 and 16
      * @param budget elapsed budget checked between sends; a single bounded send can exceed it
      */
     public OutboxRelayWorker(
@@ -39,7 +42,7 @@ public class OutboxRelayWorker {
     /**
      * @param messages service-owned outbox claim/fencing transactions
      * @param publisher managed byte publisher
-     * @param maxRecords finite claim count per invocation, between 1 and 16
+     * @param maxRecords finite claim count per batch, between 1 and 16
      * @param budget elapsed budget checked between sends; a single bounded send can exceed it
      * @param tracing each send runs in a new PRODUCER trace linked to the span that staged the message, and that
      *     publish span's context travels as the {@code traceparent} header, so a consumer reaches the staging work
@@ -65,25 +68,36 @@ public class OutboxRelayWorker {
         this.budgetNanos = budget.toNanos();
     }
 
-    /** Claims individually; a slow/failed send ends the invocation without claiming a waiting batch. */
+    /** Sends batch after batch until nothing is waiting or one fails; the scheduler's delay is the rest. */
     @Scheduled(fixedDelayString = "${messaging.relay-delay-ms:200}", scheduler = "outboxRelayScheduler")
-    public synchronized void relay() {
-        try (var run = tracing.workerRun("OutboxRelayWorker")) {
-            relay(run);
+    void drain() {
+        while (relay()) {
+            // Straight to the next batch.
         }
     }
 
-    private void relay(MessageTracing.WorkerRun run) {
+    /**
+     * Sends one batch. Claims individually; a slow/failed send ends the batch without claiming the messages behind it.
+     *
+     * @return true if the batch reached its limit, so more may be waiting; false to rest first
+     */
+    public synchronized boolean relay() {
+        try (var run = tracing.workerRun("OutboxRelayWorker")) {
+            return relay(run);
+        }
+    }
+
+    private boolean relay(MessageTracing.WorkerRun run) {
         long started = System.nanoTime();
         for (int sent = 0; !stopped && sent < maxRecords; sent++) {
             if (sent > 0 && System.nanoTime() - started >= budgetNanos) {
-                return;
+                return true;
             }
             OutboxDelivery work = null;
             try {
                 work = messages.claim();
                 if (work == null) {
-                    return;
+                    return false;
                 }
                 run.begin();
                 var claimed = work;
@@ -115,9 +129,10 @@ public class OutboxRelayWorker {
                         "Outbox publication deferred messageId={} error={}",
                         work == null ? null : work.id(),
                         failure.getClass().getSimpleName());
-                return;
+                return false;
             }
         }
+        return !stopped;
     }
 
     private void send(OutboxDelivery work) {
@@ -135,12 +150,12 @@ public class OutboxRelayWorker {
         }
     }
 
-    /** Stops new claims and waits for an in-flight bounded invocation before producer destruction. */
+    /** Stops new claims and waits for the send in progress before producer destruction. */
     @PreDestroy
     public void close() {
         stopped = true;
         synchronized (this) {
-            /* fence completion of any in-flight invocation */
+            /* fence completion of any batch in progress */
         }
     }
 }

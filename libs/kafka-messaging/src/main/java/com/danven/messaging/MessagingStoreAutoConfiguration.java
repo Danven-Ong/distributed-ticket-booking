@@ -28,8 +28,11 @@ public class MessagingStoreAutoConfiguration {
      */
     @Bean
     public MessagingRepository messagingRepository(JdbcTemplate db, Environment env, MessageTracing tracing) {
-        return new MessagingRepository(
-                db, List.of(env.getProperty("messaging.deferred-streams", String[].class, new String[0])), tracing);
+        return new MessagingRepository(db, deferredStreams(env), tracing);
+    }
+
+    static List<String> deferredStreams(Environment env) {
+        return List.of(env.getProperty("messaging.deferred-streams", String[].class, new String[0]));
     }
 
     /**

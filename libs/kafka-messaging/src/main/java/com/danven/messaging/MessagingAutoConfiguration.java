@@ -1,14 +1,20 @@
 package com.danven.messaging;
 
+import com.zaxxer.hikari.HikariDataSource;
+
 import org.apache.kafka.common.serialization.*;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.kafka.annotation.EnableKafka;
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
@@ -20,6 +26,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.util.*;
+
+import javax.sql.DataSource;
 
 /**
  * Shared byte transport for every service that sets {@code messaging.enabled=true}. Database transactions, not Kafka
@@ -209,18 +217,32 @@ public class MessagingAutoConfiguration {
 
     /**
      * @param outbox service-owned outbox
+     * @param relayDataSource the relay's own connections, when {@code messaging.relay-connections} is set
      * @param publisher byte publisher
-     * @return bounded relay on the isolated relay scheduler
+     * @return relay on the isolated relay scheduler; it depends on that scheduler so that it is stopped first, because
+     *     during a backlog the scheduler would otherwise wait for a run that never ends
      */
     @Bean
+    @DependsOn("outboxRelayScheduler")
     public OutboxRelayWorker outboxRelayWorker(
-            OutboxStore outbox, KafkaTemplate<String, byte[]> publisher, MessageTracing tracing) {
+            OutboxStore outbox,
+            @Qualifier("outboxRelayDataSource") ObjectProvider<DataSource> relayDataSource,
+            KafkaTemplate<String, byte[]> publisher,
+            MessageTracing tracing) {
+        var own = relayDataSource.getIfAvailable();
         return new OutboxRelayWorker(
-                outbox,
+                own == null ? outbox : store(own, tracing),
                 publisher,
                 env.getProperty("messaging.relay-max-records", Integer.class, 16),
                 Duration.parse(env.getProperty("messaging.relay-budget", "PT0.25S")),
                 tracing);
+    }
+
+    private OutboxStore store(DataSource source, MessageTracing tracing) {
+        return new OutboxService(
+                new MessagingRepository(
+                        new JdbcTemplate(source), MessagingStoreAutoConfiguration.deferredStreams(env), tracing),
+                new TransactionTemplate(new DataSourceTransactionManager(source)));
     }
 
     /**
@@ -319,6 +341,32 @@ public class MessagingAutoConfiguration {
             LostSequenceService lostSequences,
             MessageTracing tracing) {
         return new MessagingDiagnosticsWorker(outbox, parking, lostSequences, tracing);
+    }
+
+    /**
+     * Connections reserved for the relay. Without them it queues for the service's pool behind every web request, and a
+     * crowd of waiting customers then delays the messages that would finish their orders.
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = {"com.zaxxer.hikari.HikariDataSource", "org.springframework.boot.jdbc.autoconfigure.JdbcConnectionDetails"})
+    @ConditionalOnProperty(name = "messaging.relay-connections")
+    static class RelayConnectionConfiguration {
+        /**
+         * @param database the service's own database and credentials
+         * @param env {@code messaging.relay-connections}: size of the relay's pool
+         * @return pool injected only by name, so the service's own datasource stays the default one
+         */
+        @Bean(defaultCandidate = false)
+        HikariDataSource outboxRelayDataSource(JdbcConnectionDetails database, Environment env) {
+            var pool = new HikariDataSource();
+            pool.setPoolName("outbox-relay");
+            pool.setJdbcUrl(database.getJdbcUrl());
+            pool.setUsername(database.getUsername());
+            pool.setPassword(database.getPassword());
+            pool.setMaximumPoolSize(env.getRequiredProperty("messaging.relay-connections", Integer.class));
+            pool.setConnectionTimeout(5000);
+            return pool;
+        }
     }
 
     /** Registered only when the service has Spring Boot health support (Actuator). */

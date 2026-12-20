@@ -90,6 +90,43 @@ class MessagingRepositoryIT {
     }
 
     @Test
+    void claimDoesNotReadTheWholeBacklog() {
+        db.update(
+                """
+                INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body)
+                SELECT gen_random_uuid(),s.stream,a.id,n,'t','{}'
+                FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,3000)) a,
+                  (VALUES ('checkout'),(?)) s(stream), generate_series(1,2) n
+                """,
+                FACTS);
+        db.execute("ANALYZE messaging.outbox");
+        var repository = new MessagingRepository(db, List.of(FACTS));
+        // Enough claims on one connection for PostgreSQL to switch to a reusable plan, as the relay's pool does.
+        Long read = tx.execute(
+                s -> {
+                    for (int i = 0; i < 15; i++) {
+                        assertThat(repository.claim(UUID.randomUUID()).topic()).isEqualTo("t");
+                    }
+                    return db.queryForObject(
+                            "SELECT seq_tup_read+idx_tup_fetch FROM pg_stat_xact_user_tables"
+                                    + " WHERE schemaname='messaging' AND relname='outbox'",
+                            Long.class);
+                });
+        // About 200 a claim however long the backlog; reading all of it would take 180,000.
+        assertThat(read).as("rows read for 15 claims with 12,000 waiting").isLessThan(6000);
+    }
+
+    @Test
+    void deferredMessagesAreClaimedOldestFirstOnceNothingElseIsWaiting() {
+        UUID older = stage(FACTS, UUID.randomUUID(), 1);
+        UUID newer = stage(FACTS, UUID.randomUUID(), 1);
+        UUID workflow = stage("checkout", UUID.randomUUID(), 1);
+        assertThat(List.of(outbox.claim().id(), outbox.claim().id(), outbox.claim().id()))
+                .containsExactly(workflow, older, newer);
+        assertThat(outbox.claim()).isNull();
+    }
+
+    @Test
     void expiredLeaseIsReclaimedAndTheStaleWorkerCannotAcknowledgeIt() {
         UUID id = stage("checkout", UUID.randomUUID(), 1);
         var stale = outbox.claim();
