@@ -6,7 +6,7 @@ Assigned-seat ticket booking built as independent Java/Spring Boot services that
 coordinate over Kafka. Seats are never double-booked, a checkout settles correctly
 through crashes, outages and lost messages, and each of those cases is tested.
 
-**Stack:** Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Docker Compose, OpenTelemetry,
+**Stack:** Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Nginx, Docker Compose, OpenTelemetry,
 Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terraform, Azure.
 
 ## Highlights
@@ -15,6 +15,8 @@ Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terrafo
   database, coordinated over Kafka by a saga with a transactional outbox.
 - **Correct under failure:** exactly-once effects, idempotent APIs, and timed drills for
   crashes, outages and lost messages.
+- **Load balanced:** Nginx shares requests between two copies of Booking; killing one mid-sale
+  loses no purchase.
 - **Distributed tracing:** OpenTelemetry traces across HTTP and Kafka, with logs and metrics,
   in Grafana.
 - **Infrastructure as Code:** Terraform deploys the stack to Azure with only SSH exposed.
@@ -65,14 +67,18 @@ Single Kafka broker on a 16 GB laptop, worst of three runs
 | Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s, 1.2 s after restart |
 | 120 checkouts in 20 s | All terminal by 55 s (p95 52.8 s) |
 | Kafka deletes unread messages | Partition refused, others flow; settled by resend or acknowledgement |
+| One of two copies of Booking killed for 60 s | One run: all 901 purchases confirmed, no errors; some waited up to 57 s |
 | Reporting rebuilt offline | Totals exact |
 
 No run found a duplicate allocation, charge, refund or receipt.
 
 **Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
-yet. Payments are simulated. Kafka uses SASL over plaintext on loopback. One laptop completes
-8 purchases per second, limited by Booking's outbox relay
-([performance](docs/PERFORMANCE.md)).
+yet. Payments are simulated. Kafka uses SASL over plaintext on loopback.
+
+## Load tested
+
+Load tests found each bottleneck, and the fixes took one laptop from under 2 purchases per second
+to 8, confirmed by repeated runs, and up to 20 in a single run ([performance](docs/PERFORMANCE.md)).
 
 ## Observability
 

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 616" width="680" height="616" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 648" width="680" height="648" role="img" aria-labelledby="t d">
 <title id="t">Distributed ticket booking architecture</title>
-<desc id="d">Customer calls Booking over HTTP. Booking, Inventory, Payment and Reporting each own a database and communicate through Kafka; Booking also reads Inventory live over HTTP. Payment calls the provider simulator over HTTP. Reporting only consumes facts. Observability: services send traces to an OpenTelemetry Collector, which also reads their logs from Docker, and forwards them to Tempo and Loki; Prometheus scrapes service metrics; Grafana reads all three.</desc>
+<desc id="d">Customer calls Nginx over HTTP, which balances requests between two copies of Booking that share one database. Booking, Inventory, Payment and Reporting each own a database and communicate through Kafka; Booking also reads Inventory live over HTTP. Payment calls the provider simulator over HTTP. Reporting only consumes facts. Observability: services send traces to an OpenTelemetry Collector, which also reads their logs from Docker, and forwards them to Tempo and Loki; Prometheus scrapes service metrics; Grafana reads all three.</desc>
 <!-- Icons from Lucide (https://lucide.dev), ISC License, Copyright (c) Lucide Contributors -->
 <defs>
 <style>.th{font:500 14px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;dominant-baseline:central}.ts{font:400 12px -apple-system,"Segoe UI",Helvetica,Arial,sans-serif;dominant-baseline:central}.a{stroke:#888780;stroke-width:1.25;fill:none}</style>
@@ -8,78 +8,88 @@
 <symbol id="i-user" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol><symbol id="i-ticket" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z"/><path d="M13 5v2"/><path d="M13 17v2"/><path d="M13 11v2"/></symbol><symbol id="i-armchair" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v3"/><path d="M3 16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V11a2 2 0 0 0-4 0z"/><path d="M5 18v2"/><path d="M19 18v2"/></symbol><symbol id="i-card" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><line x1="2" x2="22" y1="10" y2="10"/></symbol><symbol id="i-chart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></symbol><symbol id="i-db" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5V19A9 3 0 0 0 21 19V5"/><path d="M3 12A9 3 0 0 0 21 12"/></symbol><symbol id="i-bank" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></symbol><symbol id="i-swap" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></symbol>
 <symbol id="i-funnel" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z"/></symbol>
 </defs>
-<rect width="680" height="616" rx="12" fill="#FFFFFF"/>
-<rect x="40" y="46" width="120" height="44" rx="8" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-user" x="52" y="58.0" width="20" height="20" color="#888780"/>
-<text x="84" y="68.0" class="th" fill="#444441">Customer</text>
-<rect x="200" y="40" width="240" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
-<use href="#i-ticket" x="212" y="58.0" width="20" height="20" color="#534AB7"/>
-<text x="244" y="58" class="th" fill="#3C3489">Booking</text>
-<text x="244" y="78" class="ts" fill="#534AB7">APIs and saga coordinator</text>
-<rect x="470" y="52" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-db" x="480" y="60.0" width="16" height="16" color="#888780"/>
-<text x="504" y="68.0" class="ts" fill="#444441">Booking DB</text>
-<line x1="160" y1="68" x2="198" y2="68" class="a" marker-end="url(#m)"/>
-<line x1="440" y1="68" x2="468" y2="68" class="a" marker-end="url(#m)"/>
-<path d="M215 96 L215 140 L20 140 L20 288 L38 288" class="a" stroke-dasharray="4 4" marker-end="url(#m)"/>
-<text x="60" y="128" class="ts" fill="#5F5E5A">Live reads over HTTP</text>
-<rect x="40" y="176" width="600" height="44" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
-<use href="#i-swap" x="204" y="188" width="20" height="20" color="#0F6E56"/>
-<text x="352" y="198" class="th" fill="#085041" text-anchor="middle">Kafka: commands, results and facts</text>
-<line x1="320" y1="98" x2="320" y2="174" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
-<rect x="40" y="260" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
-<use href="#i-armchair" x="52" y="278.0" width="20" height="20" color="#534AB7"/>
-<text x="84" y="278" class="th" fill="#3C3489">Inventory</text>
-<text x="84" y="298" class="ts" fill="#534AB7">Holds and allocation</text>
-<rect x="65" y="336" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-db" x="75" y="344.0" width="16" height="16" color="#888780"/>
-<text x="99" y="352.0" class="ts" fill="#444441">Inventory DB</text>
-<line x1="130" y1="316" x2="130" y2="334" class="a" marker-end="url(#m)"/>
-<rect x="250" y="260" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
-<use href="#i-card" x="262" y="278.0" width="20" height="20" color="#534AB7"/>
-<text x="294" y="278" class="th" fill="#3C3489">Payment</text>
-<text x="294" y="298" class="ts" fill="#534AB7">Financial state</text>
-<rect x="275" y="336" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-db" x="285" y="344.0" width="16" height="16" color="#888780"/>
-<text x="309" y="352.0" class="ts" fill="#444441">Payment DB</text>
-<line x1="340" y1="316" x2="340" y2="334" class="a" marker-end="url(#m)"/>
-<rect x="460" y="260" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
-<use href="#i-chart" x="472" y="278.0" width="20" height="20" color="#534AB7"/>
-<text x="504" y="278" class="th" fill="#3C3489">Reporting</text>
-<text x="504" y="298" class="ts" fill="#534AB7">Own projections</text>
-<rect x="485" y="336" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-db" x="495" y="344.0" width="16" height="16" color="#888780"/>
-<text x="519" y="352.0" class="ts" fill="#444441">Reporting DB</text>
-<line x1="550" y1="316" x2="550" y2="334" class="a" marker-end="url(#m)"/>
-<line x1="130" y1="222" x2="130" y2="258" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
-<line x1="340" y1="222" x2="340" y2="258" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
-<line x1="550" y1="222" x2="550" y2="258" class="a" marker-end="url(#m)"/>
-<rect x="230" y="392" width="200" height="44" rx="8" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
-<use href="#i-bank" x="242" y="404.0" width="20" height="20" color="#888780"/>
-<text x="274" y="414.0" class="th" fill="#444441">Provider simulator</text>
-<path d="M430 288 L445 288 L445 414 L432 414" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
-<rect x="20" y="446" width="640" height="160" rx="10" fill="none" stroke="#BA7517" stroke-width="0.75" stroke-dasharray="4 4"/>
-<text x="36" y="464" class="ts" fill="#854F0B">Observability: services send traces; the Collector reads their Docker logs; Prometheus scrapes metrics</text>
-<rect x="40" y="518" width="170" height="56" rx="8" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
-<use href="#i-funnel" x="52" y="536" width="20" height="20" color="#BA7517"/>
-<text x="84" y="536" class="th" fill="#633806">OTel Collector</text>
-<text x="84" y="556" class="ts" fill="#854F0B">Traces and logs</text>
-<rect x="260" y="490" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
-<use href="#i-db" x="270" y="498" width="16" height="16" color="#BA7517"/>
-<text x="294" y="506" class="ts" fill="#633806">Tempo: traces</text>
-<rect x="260" y="530" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
-<use href="#i-db" x="270" y="538" width="16" height="16" color="#BA7517"/>
-<text x="294" y="546" class="ts" fill="#633806">Loki: logs</text>
-<rect x="260" y="570" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
-<use href="#i-db" x="270" y="578" width="16" height="16" color="#BA7517"/>
-<text x="294" y="586" class="ts" fill="#633806">Prometheus: metrics</text>
-<rect x="470" y="518" width="170" height="56" rx="8" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
-<use href="#i-chart" x="482" y="536" width="20" height="20" color="#BA7517"/>
-<text x="514" y="536" class="th" fill="#633806">Grafana</text>
-<text x="514" y="556" class="ts" fill="#854F0B">Dashboards, search</text>
-<line x1="210" y1="546" x2="258" y2="546" class="a" marker-end="url(#m)"/>
-<path d="M235 546 L235 506 L258 506" class="a" marker-end="url(#m)"/>
-<path d="M410 506 L440 506 L440 546" class="a"/>
-<path d="M410 586 L440 586 L440 546" class="a"/>
-<line x1="410" y1="546" x2="468" y2="546" class="a" marker-end="url(#m)"/>
+<rect width="680" height="648" rx="12" fill="#FFFFFF"/>
+<rect x="40" y="70" width="115" height="44" rx="8" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-user" x="50" y="82" width="20" height="20" color="#888780"/>
+<text x="80" y="92" class="th" fill="#444441">Customer</text>
+<rect x="185" y="64" width="130" height="56" rx="8" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-swap" x="195" y="82" width="20" height="20" color="#888780"/>
+<text x="225" y="82" class="th" fill="#444441">Nginx</text>
+<text x="225" y="102" class="ts" fill="#5F5E5A">Load balancer</text>
+<rect x="355" y="20" width="170" height="128" rx="10" fill="none" stroke="#534AB7" stroke-width="0.75" stroke-dasharray="4 4"/>
+<text x="440" y="36" class="ts" fill="#534AB7" text-anchor="middle">APIs and saga coordinator</text>
+<rect x="367" y="50" width="146" height="38" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
+<use href="#i-ticket" x="379" y="59" width="20" height="20" color="#534AB7"/>
+<text x="411" y="69" class="th" fill="#3C3489">Booking 1</text>
+<rect x="367" y="98" width="146" height="38" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
+<use href="#i-ticket" x="379" y="107" width="20" height="20" color="#534AB7"/>
+<text x="411" y="117" class="th" fill="#3C3489">Booking 2</text>
+<rect x="550" y="76" width="108" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-db" x="560" y="84" width="16" height="16" color="#888780"/>
+<text x="584" y="92" class="ts" fill="#444441">Booking DB</text>
+<line x1="155" y1="92" x2="183" y2="92" class="a" marker-end="url(#m)"/>
+<path d="M315 92 L335 92 L335 69 L365 69" class="a" marker-end="url(#m)"/>
+<path d="M335 92 L335 117 L365 117" class="a" marker-end="url(#m)"/>
+<line x1="525" y1="92" x2="548" y2="92" class="a" marker-end="url(#m)"/>
+<path d="M375 148 L375 176 L20 176 L20 320 L38 320" class="a" stroke-dasharray="4 4" marker-end="url(#m)"/>
+<text x="60" y="164" class="ts" fill="#5F5E5A">Live reads over HTTP</text>
+<rect x="40" y="208" width="600" height="44" rx="8" fill="#E1F5EE" stroke="#0F6E56" stroke-width="0.75"/>
+<use href="#i-swap" x="204" y="220" width="20" height="20" color="#0F6E56"/>
+<text x="352" y="230" class="th" fill="#085041" text-anchor="middle">Kafka: commands, results and facts</text>
+<line x1="435" y1="150" x2="435" y2="206" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
+<rect x="40" y="292" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
+<use href="#i-armchair" x="52" y="310" width="20" height="20" color="#534AB7"/>
+<text x="84" y="310" class="th" fill="#3C3489">Inventory</text>
+<text x="84" y="330" class="ts" fill="#534AB7">Holds and allocation</text>
+<rect x="65" y="368" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-db" x="75" y="376" width="16" height="16" color="#888780"/>
+<text x="99" y="384" class="ts" fill="#444441">Inventory DB</text>
+<line x1="130" y1="348" x2="130" y2="366" class="a" marker-end="url(#m)"/>
+<rect x="250" y="292" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
+<use href="#i-card" x="262" y="310" width="20" height="20" color="#534AB7"/>
+<text x="294" y="310" class="th" fill="#3C3489">Payment</text>
+<text x="294" y="330" class="ts" fill="#534AB7">Financial state</text>
+<rect x="275" y="368" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-db" x="285" y="376" width="16" height="16" color="#888780"/>
+<text x="309" y="384" class="ts" fill="#444441">Payment DB</text>
+<line x1="340" y1="348" x2="340" y2="366" class="a" marker-end="url(#m)"/>
+<rect x="460" y="292" width="180" height="56" rx="8" fill="#EEEDFE" stroke="#534AB7" stroke-width="0.75"/>
+<use href="#i-chart" x="472" y="310" width="20" height="20" color="#534AB7"/>
+<text x="504" y="310" class="th" fill="#3C3489">Reporting</text>
+<text x="504" y="330" class="ts" fill="#534AB7">Own projections</text>
+<rect x="485" y="368" width="130" height="32" rx="6" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-db" x="495" y="376" width="16" height="16" color="#888780"/>
+<text x="519" y="384" class="ts" fill="#444441">Reporting DB</text>
+<line x1="550" y1="348" x2="550" y2="366" class="a" marker-end="url(#m)"/>
+<line x1="130" y1="254" x2="130" y2="290" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
+<line x1="340" y1="254" x2="340" y2="290" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
+<line x1="550" y1="254" x2="550" y2="290" class="a" marker-end="url(#m)"/>
+<rect x="230" y="424" width="200" height="44" rx="8" fill="#F1EFE8" stroke="#888780" stroke-width="0.75"/>
+<use href="#i-bank" x="242" y="436" width="20" height="20" color="#888780"/>
+<text x="274" y="446" class="th" fill="#444441">Provider simulator</text>
+<path d="M430 320 L445 320 L445 446 L432 446" class="a" marker-start="url(#m)" marker-end="url(#m)"/>
+<rect x="20" y="478" width="640" height="160" rx="10" fill="none" stroke="#BA7517" stroke-width="0.75" stroke-dasharray="4 4"/>
+<text x="36" y="496" class="ts" fill="#854F0B">Observability: services send traces; the Collector reads their Docker logs; Prometheus scrapes metrics</text>
+<rect x="40" y="550" width="170" height="56" rx="8" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
+<use href="#i-funnel" x="52" y="568" width="20" height="20" color="#BA7517"/>
+<text x="84" y="568" class="th" fill="#633806">OTel Collector</text>
+<text x="84" y="588" class="ts" fill="#854F0B">Traces and logs</text>
+<rect x="260" y="522" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
+<use href="#i-db" x="270" y="530" width="16" height="16" color="#BA7517"/>
+<text x="294" y="538" class="ts" fill="#633806">Tempo: traces</text>
+<rect x="260" y="562" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
+<use href="#i-db" x="270" y="570" width="16" height="16" color="#BA7517"/>
+<text x="294" y="578" class="ts" fill="#633806">Loki: logs</text>
+<rect x="260" y="602" width="150" height="32" rx="6" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
+<use href="#i-db" x="270" y="610" width="16" height="16" color="#BA7517"/>
+<text x="294" y="618" class="ts" fill="#633806">Prometheus: metrics</text>
+<rect x="470" y="550" width="170" height="56" rx="8" fill="#FAEEDA" stroke="#BA7517" stroke-width="0.75"/>
+<use href="#i-chart" x="482" y="568" width="20" height="20" color="#BA7517"/>
+<text x="514" y="568" class="th" fill="#633806">Grafana</text>
+<text x="514" y="588" class="ts" fill="#854F0B">Dashboards, search</text>
+<line x1="210" y1="578" x2="258" y2="578" class="a" marker-end="url(#m)"/>
+<path d="M235 578 L235 538 L258 538" class="a" marker-end="url(#m)"/>
+<path d="M410 538 L440 538 L440 578" class="a"/>
+<path d="M410 618 L440 618 L440 578" class="a"/>
+<line x1="410" y1="578" x2="468" y2="578" class="a" marker-end="url(#m)"/>
 </svg>
