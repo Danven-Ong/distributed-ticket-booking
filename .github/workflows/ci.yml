@@ -103,7 +103,8 @@ jobs:
         run: |
           docker compose --profile app up --build --detach --wait --wait-timeout 180
           # Service health is on the unpublished management port, so it is read inside each container.
-          docker compose exec -T app curl --fail --silent http://localhost:9464/actuator/health/readiness
+          docker compose exec -T --index 1 app curl --fail --silent http://localhost:9464/actuator/health/readiness
+          docker compose exec -T --index 2 app curl --fail --silent http://localhost:9464/actuator/health/readiness
           curl --fail http://localhost:8081/health
           docker compose exec -T payment curl --fail --silent http://localhost:9464/actuator/health/readiness
           docker compose exec -T reporting curl --fail --silent http://localhost:9464/actuator/health/readiness
@@ -152,6 +153,11 @@ jobs:
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
+      - name: Purchase with one copy of Booking stopped
+        shell: pwsh
+        run: |
+          docker stop @(docker compose ps -q app)[0]
+          ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
       - name: Capture container logs
         if: failure()
         run: docker compose --profile app logs --no-color

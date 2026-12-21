@@ -104,6 +104,7 @@ class CatalogMessagingIT {
     }
 
     @Autowired JdbcTemplate db;
+    @Autowired javax.sql.DataSource source;
     @Autowired ObjectMapper json;
     @Autowired CatalogService publications;
     @Autowired MessagingService messages;
@@ -177,6 +178,44 @@ class CatalogMessagingIT {
         assertThat(publications.status(event).status()).isEqualTo("PUBLISHING");
         inventory = startInventory();
         await(() -> "INVENTORY_READY".equals(publications.status(event).status()));
+    }
+
+    @Test
+    void relayStillSendsWhileEveryOtherConnectionIsTaken() throws Exception {
+        var taken = new ArrayList<java.sql.Connection>();
+        try {
+            // Hold the whole pool, as a crowd of waiting customers does, before the next message is staged.
+            for (int i = 0; i < 10; i++) {
+                taken.add(source.getConnection());
+            }
+            assertThat(source.unwrap(com.zaxxer.hikari.HikariDataSource.class).getHikariPoolMXBean().getIdleConnections())
+                    .isZero();
+            try (var staging = taken.getFirst().createStatement()) {
+                UUID id = UUID.randomUUID();
+                staging.execute(
+                        "INSERT INTO messaging.outbox(id,stream_type,aggregate_id,sequence,topic,body) VALUES ('"
+                                + id
+                                + "','pool-fixture','"
+                                + id
+                                + "',1,'messaging.quarantine.v1','{}')");
+                await(
+                        () -> {
+                            try (var rows =
+                                    staging.executeQuery(
+                                            "SELECT published_at IS NOT NULL FROM messaging.outbox WHERE id='"
+                                                    + id
+                                                    + "'")) {
+                                return rows.next() && rows.getBoolean(1);
+                            } catch (java.sql.SQLException failure) {
+                                throw new IllegalStateException(failure);
+                            }
+                        });
+            }
+        } finally {
+            for (var connection : taken) {
+                connection.close();
+            }
+        }
     }
 
     @Test

@@ -1,6 +1,6 @@
 # API
 
-Customer base: `http://localhost:8080/api/v1`. IDs are UUIDs, timestamps are UTC
+Customer base: `http://localhost:8080/api/v1` (Nginx, in front of Booking). IDs are UUIDs, timestamps are UTC
 and amounts are SGD cents. Lifecycle and recovery rules are in the
 [system design](SYSTEM_DESIGN.md).
 

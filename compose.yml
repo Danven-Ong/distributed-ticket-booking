@@ -34,9 +34,31 @@ services:
       timeout: 3s
       retries: 20
     restart: unless-stopped
+  # The load balancer customers reach: shares requests between the copies of Booking and skips one that is down.
+  gateway:
+    profiles: [app]
+    <<: *service-logging
+    image: ticket-booking-nginx:1.30.9-local
+    build:
+      context: .
+      dockerfile: ops/nginx/Dockerfile
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/gateway-health"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 64m
+  # Booking. Every copy serves customers, relays messages and consumes Kafka; they share one database.
   app:
     profiles: [app]
     <<: *service-logging
+    deploy:
+      replicas: ${BOOKING_COPIES:-2}
     build:
       context: .
       dockerfile: services/booking/Dockerfile
@@ -61,8 +83,6 @@ services:
       MESSAGING_PARKING_GAP_GRACE: ${MESSAGING_PARKING_GAP_GRACE:-PT30S}
       MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE: ${MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE:-PT15M}
       CATALOG_OPERATOR_TOKEN: ${CATALOG_OPERATOR_TOKEN:?Set CATALOG_OPERATOR_TOKEN}
-    ports:
-      - "127.0.0.1:${APP_PORT:-8080}:8080"
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,7 +1,7 @@
 # Load tests in a throwaway Compose project: start, seed, warm up, measure, check, report, remove.
 # Examples: ./load-tests/run.ps1 -Test Smoke      ./load-tests/run.ps1 -Test Steady -Rates 1,1.5,2
 param(
-    [Parameter(Mandatory)][ValidateSet('Smoke', 'Browse', 'Limit', 'Steady', 'Mixed')][string]$Test,
+    [Parameter(Mandatory)][ValidateSet('Smoke', 'Browse', 'Limit', 'Steady', 'Mixed', 'Crash')][string]$Test,
     # Purchases per second (visits per second for Browse), one stage or run each. Defaults depend on the test.
     [ValidateRange(0.1, 2000)][double[]]$Rates,
     [int]$StageSeconds,
@@ -16,6 +16,8 @@ param(
     # Payments settled at once, and the fake provider's delay per call (a payment makes two calls).
     [ValidateRange(1, 50)][int]$Workers = 5,
     [ValidateRange(0, 1500)][int]$ProviderDelayMs = 0,
+    # Copies of Booking behind the load balancer.
+    [ValidateRange(1, 3)][int]$Copies = 2,
     # The most customers in progress at once in one stage.
     [int]$MaxCustomers = 1500,
     [string]$ProjectName = 'ticket-booking-load',
@@ -44,6 +46,7 @@ $settings = @{ OTEL_EXPORT_ENABLED = 'false' }
 foreach ($line in Get-Content .env.example) { if ($line -match '^([A-Z_]+)=(.*)$') { $settings[$Matches[1]] = $Matches[2] } }
 foreach ($name in $ports.Keys) { $settings[$name] = "$($ports[$name])" }
 $settings.PAYMENT_WORKERS = "$Workers"
+$settings.BOOKING_COPIES = "$Copies"
 $settings.SIMULATOR_RESPONSE_DELAY_MS = "$ProviderDelayMs"
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -86,6 +89,8 @@ $defaults = @{
     Limit  = @{ Rates = @(2, 4, 6, 8, 10, 12); Stage = 60; Warmup = 60; Rounds = 1 }
     Steady = @{ Rates = @(8, 11); Stage = 180; Warmup = 45; Rounds = 3 }
     Mixed  = @{ Rates = @(1.2); Stage = 240; Warmup = 45; Rounds = 1 }
+    # Kills one copy of Booking 30 s into the stage and starts it again 60 s later.
+    Crash  = @{ Rates = @(4); Stage = 180; Warmup = 45; Rounds = 1 }
 }[$Test]
 if (-not $Rates) { $Rates = $defaults.Rates }
 if (-not $StageSeconds) { $StageSeconds = $defaults.Stage }
@@ -93,8 +98,9 @@ if (-not $WarmupSeconds) { $WarmupSeconds = $defaults.Warmup }
 if (-not $Rounds) { $Rounds = $defaults.Rounds }
 $script = $Test -eq 'Browse' ? 'browse' : 'purchase'
 $runs = @()
+if ($Test -eq 'Crash' -and $Copies -lt 2) { throw 'The crash test needs at least two copies' }
 foreach ($round in 1..$Rounds) {
-    if ($Test -in 'Steady', 'Mixed') {
+    if ($Test -in 'Steady', 'Mixed', 'Crash') {
         # One rate per run; rounds repeat the whole set, so a slow drift cannot favour one rate.
         foreach ($rate in $Rates) { $runs += , @{ Name = "rate$rate-round$round"; Stages = @("warmup:${rate}:$WarmupSeconds", "steady:${rate}:$StageSeconds") } }
     } else {
@@ -113,8 +119,8 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $out = New-Item -ItemType Directory -Force ".cache/load-tests/$stamp-$($Test.ToLower())"
 $reports = @()
 try {
-    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Workers payment workers, provider delay $ProviderDelayMs ms)..."
-    Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka simulator app inventory payment reporting prometheus
+    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Copies copies of Booking, $Workers payment workers, provider delay $ProviderDelayMs ms)..."
+    Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka simulator app gateway inventory payment reporting prometheus
     $containers = @{}
     foreach ($service in $databases.Keys) { $containers[$service] = docker @compose ps -q $databases[$service] }
     $containers.prometheus = docker @compose ps -q prometheus
@@ -149,12 +155,27 @@ try {
                     ForEach-Object { "$at,$_" } | Add-Content $file
             }
         }
+        $killer = $null
+        if ($Test -eq 'Crash') {
+            $victim = @(docker @compose ps -q app)[0]
+            $killer = Start-ThreadJob -ArgumentList $victim, ($WarmupSeconds + 30), $folder {
+                param($victim, $delay, $folder)
+                # k6 logs its accounts in before the first customer arrives, so wait for the first purchase record.
+                while (-not (Test-Path "$folder/purchases.jsonl") -or (Get-Item "$folder/purchases.jsonl").Length -eq 0) { Start-Sleep 1 }
+                Start-Sleep $delay
+                docker kill $victim | Out-Null; $killed = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                Start-Sleep 60
+                docker start $victim | Out-Null
+                $killed
+            }
+        }
         $k6 = @('run', '--rm', '--no-deps', '-T', '-e', "SCRIPT=$script", '-e', "STAGES=$($run.Stages -join ',')", '-e', "EVENTS=$Events",
             '-e', "SEATS=$SeatsPerEvent", '-e', "ACCOUNTS=$Accounts", '-e', "FIRST_PURCHASE=$($run.First)", '-e', "MAX_VUS=$MaxCustomers",
             '-e', "RESULTS=/results/$($out.Name)/$($run.Name)")
         if ($Test -eq 'Mixed') { $k6 += '-e', "BROWSE_STAGES=$(($run.Stages | ForEach-Object { $p = $_ -split ':'; "$($p[0]):${BrowseRate}:$($p[2])" }) -join ',')" }
         docker @compose --progress quiet @k6 k6 run --quiet --log-format raw --console-output "/results/$($out.Name)/$($run.Name)/purchases.jsonl" "/scripts/$script.js" *> (Join-Path $folder 'k6.log')
         $k6Exit = $LASTEXITCODE
+        $killedAt = $killer ? (Receive-Job $killer -Wait -AutoRemoveJob) : $null
         Stop-Job $sampler; Remove-Job $sampler -Force
 
         # --- Drain: every message sent and applied, every purchase settled (an unpaid hold may take five minutes) ---
@@ -221,8 +242,10 @@ CREATE TABLE provider_call(id uuid, called_at timestamptz);
             $from = [double]$stage.began; $to = $from + $stage.seconds
             $inside = $samples | Where-Object { [double]$_.at -ge $from -and [double]$_.at -lt $to }
             $stage.cpu_percent_of_one_core = [ordered]@{}
+            # Copies of one service are added together.
             $inside | Group-Object { $_.name -replace "^$ProjectName-" -replace '-run-.*|-\d+$' } | Sort-Object Name | ForEach-Object {
-                $stage.cpu_percent_of_one_core[$_.Name] = [math]::Round(($_.Group | ForEach-Object { [double]$_.cpu.TrimEnd('%') } | Measure-Object -Average).Average) }
+                $perCopy = $_.Group | Group-Object name | ForEach-Object { ($_.Group | ForEach-Object { [double]$_.cpu.TrimEnd('%') } | Measure-Object -Average).Average }
+                $stage.cpu_percent_of_one_core[$_.Name] = [math]::Round(($perCopy | Measure-Object -Sum).Sum) }
             $stage.cpu_percent_of_laptop = [math]::Round(($stage.cpu_percent_of_one_core.Values | Measure-Object -Sum).Sum / $cores)
             if ($stage.cpu_percent_of_laptop -ge 90) { $problems.Add("$($stage.stage): the laptop was at $($stage.cpu_percent_of_laptop)% CPU") }
             $window = "[$($stage.seconds)s]"
@@ -247,7 +270,7 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
                 $browse["$($Matches[1]) $($Matches[2])"] = [ordered]@{ count = $v.count; ms_p50 = [math]::Round($v.'p(50)', 1); ms_p95 = [math]::Round($v.'p(95)', 1); ms_p99 = [math]::Round($v.'p(99)', 1); failed = $failed }
             }
         }
-        $report = [ordered]@{ test = $Test; run = $run.Name; workers = $Workers; provider_delay_ms = $ProviderDelayMs; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
+        $report = [ordered]@{ test = $Test; run = $run.Name; copies = $Copies; workers = $Workers; copy_killed_at_ms = $killedAt; provider_delay_ms = $ProviderDelayMs; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
             swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse }
         $report | ConvertTo-Json -Depth 8 | Set-Content "$folder/report.json"
         $reports += $report
@@ -257,6 +280,7 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
                 $stage.customers.accepted_per_second, $stage.completed_per_second, $stage.customers.confirm_ms_p50, $stage.customers.confirm_ms_p95, $stage.outbox.booking.waiting_at_start, $stage.outbox.booking.waiting_at_end,
                 $stage.payment_queue.waiting_at_start, $stage.payment_queue.waiting_at_end)
         }
+        if ($killedAt) { Write-Output "  one copy killed 60 s long; outcomes: $(($stages | ForEach-Object { ($_.outcomes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ' }) -join ' | ')" }
         foreach ($page in $browse.Keys) { Write-Output "  $page`: $($browse[$page].count) requests, p50 $($browse[$page].ms_p50) ms, p95 $($browse[$page].ms_p95) ms, failed $($browse[$page].failed)" }
     }
 } finally {

@@ -249,8 +249,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "up{job=\"services\"}",
-          "legendFormat": "{{service}}",
+          "expr": "up{job=~\"booking|services\"}",
+          "legendFormat": "{{service}} {{instance}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

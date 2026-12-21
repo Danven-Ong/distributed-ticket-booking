@@ -102,6 +102,8 @@ messaging:
   enabled: ${MESSAGING_ENABLED:false}
   relay-max-records: 16
   relay-budget: PT0.25S
+  # Connections only the relay uses, so waiting customers can never hold back the messages that finish their orders.
+  relay-connections: 2
   # Projection facts are claimed after workflow messages, so a fact backlog never delays coordination.
   deferred-streams: checkout-facts
   bootstrap: ${KAFKA_BOOTSTRAP:localhost:9092}

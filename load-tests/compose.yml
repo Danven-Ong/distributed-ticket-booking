@@ -14,7 +14,7 @@ services:
     image: grafana/k6:2.4.0
     user: '0'
     environment:
-      BASE_URL: http://app:8080
+      BASE_URL: http://gateway:8080
       K6_NO_USAGE_REPORT: 'true'
     volumes:
       - ./load-tests:/scripts:ro

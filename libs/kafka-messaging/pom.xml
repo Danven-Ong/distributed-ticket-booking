@@ -28,6 +28,12 @@
             <artifactId>spring-jdbc</artifactId>
         </dependency>
         <dependency>
+            <!-- The relay's own connection pool; optional, present in every service via its JDBC starter. -->
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
             <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>

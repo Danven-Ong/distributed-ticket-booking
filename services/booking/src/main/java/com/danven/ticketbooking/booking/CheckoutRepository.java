@@ -187,7 +187,8 @@ class CheckoutRepository {
     CheckoutResponse response(Row row, HoldResponse hold) {
         var request = request(row.id(), row.current()).orElseThrow();
         UUID booking = booking(row.id()).orElse(null);
-        String status = status(row, request, hold, booking);
+        var operation = inventoryOperation(row.id());
+        String status = status(row, request, operation, booking);
         var prices =
                 jdbc.sql("SELECT seat_id,price_minor FROM booking.checkout_seat WHERE checkout_id=:id ORDER BY seat_id")
                         .param("id", row.id())
@@ -203,7 +204,7 @@ class CheckoutRepository {
                 booking,
                 request.view(),
                 prices,
-                inventoryOperation(row.id()));
+                operation);
     }
 
     private CheckoutResponse.InventoryOperation inventoryOperation(UUID checkout) {
@@ -218,11 +219,11 @@ class CheckoutRepository {
                 .orElse(null);
     }
 
-    private String status(Row row, Request request, HoldResponse hold, UUID booking) {
+    private String status(
+            Row row, Request request, CheckoutResponse.InventoryOperation operation, UUID booking) {
         if (row.resolution().equals("CANCELLED")) {
             return "CANCELLED";
         }
-        var operation = inventoryOperation(row.id());
         if (operation != null && operation.status().equals("ACTION_REQUIRED")) {
             return "ACTION_REQUIRED";
         }
