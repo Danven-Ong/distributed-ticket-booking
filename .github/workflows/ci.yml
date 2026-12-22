@@ -158,6 +158,9 @@ jobs:
         run: |
           docker stop @(docker compose ps -q app)[0]
           ./.github/scripts/checkout-smoke.ps1 -CancelAfterPurchase
+      - name: Availability cache, then without Redis
+        shell: pwsh
+        run: ./.github/scripts/availability-cache-smoke.ps1
       - name: Capture container logs
         if: failure()
         run: docker compose --profile app logs --no-color

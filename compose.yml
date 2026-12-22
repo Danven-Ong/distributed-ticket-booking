@@ -53,6 +53,21 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: 64m
+  # Short-lived cache of seat availability, shared by the copies of Booking. Nothing depends on it: when it is down,
+  # Booking reads Inventory directly. Keeps nothing on disk and is reachable only on this network.
+  redis:
+    profiles: [app]
+    image: ticket-booking-redis:8.12.2-local
+    build:
+      context: .
+      dockerfile: ops/redis/Dockerfile
+    command: [redis-server, --save, '', --appendonly, 'no', --maxmemory, 64mb, --maxmemory-policy, allkeys-lru]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 128m
   # Booking. Every copy serves customers, relays messages and consumes Kafka; they share one database.
   app:
     profiles: [app]
@@ -83,6 +98,8 @@ services:
       MESSAGING_PARKING_GAP_GRACE: ${MESSAGING_PARKING_GAP_GRACE:-PT30S}
       MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE: ${MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE:-PT15M}
       CATALOG_OPERATOR_TOKEN: ${CATALOG_OPERATOR_TOKEN:?Set CATALOG_OPERATOR_TOKEN}
+      AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
+      REDIS_HOST: redis
     depends_on:
       postgres:
         condition: service_healthy

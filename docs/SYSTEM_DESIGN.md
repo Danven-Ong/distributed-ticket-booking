@@ -39,6 +39,7 @@ flowchart LR
     end
     N --> B1
     N --> B2
+    B -->|Seat availability| RC[(Redis cache<br/>of Inventory seats)]
     B <-->|Commands and results| K[Kafka]
     K <-->|Allocation commands and results| I[Inventory]
     K <-->|Financial commands and results| P[Payment]
@@ -56,6 +57,7 @@ flowchart LR
 | --- | --- | --- |
 | Nginx | Shares requests between the copies of Booking; skips one that is down | Customer HTTP |
 | Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
+| Redis | One-second cache of Inventory's seat availability, shared by the copies of Booking; optional | Booking only |
 | Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
 | Payment | Financial attempts, refunds and provider reconciliation | Kafka; provider HTTP; read-only diagnostic HTTP |
 | Reporting | Independent booking and cash-flow projections; never authorizes work | Kafka facts; writes only quarantine diagnostics |
@@ -69,6 +71,12 @@ database. Both run the same relays and workers: each row of work is locked and l
 copy, and Kafka splits the partitions between them. Nginx never repeats a request that changes
 data once a copy may have received it; the customer retries with the same `Idempotency-Key`.
 A killed copy's leased message is sent after 30 s and its partitions move within 45 s.
+
+**Seat availability cache.** Booking keeps each event's availability in Redis for up to one second,
+shared by both copies. When it expires, simultaneous requests in one copy share a single read from
+Inventory. Failures are never saved, and an answer that took part of the second is kept only for the
+rest of it. It is safe to be slightly old because only Inventory's hold transaction allocates a seat.
+Redis stores nothing on disk, and when it is down or slow, Booking reads Inventory directly.
 
 ## Data models
 
