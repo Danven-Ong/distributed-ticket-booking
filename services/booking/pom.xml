@@ -16,6 +16,8 @@
     <url>https://github.com/Danven-Ong/distributed-ticket-booking</url>
     <properties>
         <java.version>25</java.version>
+        <!-- CVE-2026-118028; remove once Spring Boot manages 11.0.29 or later. -->
+        <tomcat.version>11.0.29</tomcat.version>
         <datasource-micrometer.version>2.3.1</datasource-micrometer.version>
     </properties>
     <dependencies>
