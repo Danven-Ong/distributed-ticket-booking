@@ -15,6 +15,9 @@ system keeps up.
 
 Measured on 19 and 20 December 2026.
 
+**Reading the results.** **p50**: half of the requests took this long or less. **p95**: 95% took
+this long or less. **% failed**: how many requests out of every 100 got an error instead of an answer.
+
 ## Setup
 
 - One laptop (Ryzen 7 7735U, 16 threads; 7.7 GB of memory for Docker) runs everything: one copy
@@ -135,11 +138,11 @@ builds. It recovered in two of three such runs (none of three before the last tw
 Nginx shares requests between two copies of Booking, which share one database. The same rising run
 as in step 3, with one copy and with two:
 
-| Arriving per second | One copy: completed, p50 | Two copies: completed, p50 |
+| Arriving per second | One copy: completed per second, p50 | Two copies: completed per second, p50 |
 | --- | --- | --- |
-| 8–18 | all of them, 1.6 s | all of them, 1.6 s |
+| 8–18 | all, 1.6 s | all, 1.6 s |
 | 20 | 19.9, 1.6 s | 19.9, 1.6 s |
-| 22 | 15.0, 12.9 s | 18.5, 4.2 s |
+| 22 | 15.0, 12.9 s | **18.5, 4.2 s** |
 
 - **A second copy does not raise the limit here**, because everything shares one laptop and one
   database. It slows down less past the limit, and Reporting stays up to date at 20 per second,
@@ -170,13 +173,15 @@ Measured on 22 December 2026, on mains power, with two copies of Booking and 50 
 generator ran on Windows, outside Docker, so compare these numbers only with each other. Each rate
 was held for 60 s.
 
-| Visits per second | Before: p95, failed | Faster query: p95, failed | Redis cache as well: p95, failed |
+Each cell shows p95, then the % of requests that failed.
+
+| Visits per second | Original: p95, % failed | Faster query: p95, % failed | Faster query + Redis: p95, % failed |
 | --- | --- | --- | --- |
 | 100 | 160 ms, 0% | 11 ms, 0% | 14 ms, 0% |
 | 150 | 2.0 s, 95% | 12 ms, 0% | 12 ms, 0% |
 | 200 | 2.1 s, 100% | 13 ms, 0% | 12 ms, 0% |
-| 300 | not run | 18 ms, 0% | 12 ms, 0% |
-| 400 | not run | 2.4 s, 4.7% | **13 ms, 0%** |
+| 300 | not run (100% failed at 200) | 18 ms, 0% | 12 ms, 0% |
+| 400 | not run (100% failed at 200) | 2.4 s, 4.7% | **13 ms, 0%** |
 
 **1. The query.** Each seat row carried the event's whole saved text (about 18,000 characters), and
 the rows were then sorted and grouped by it. Collecting the seats in a subquery gives the same answer
@@ -185,10 +190,12 @@ without that: 3.4 ms instead of about 20 ms in the database, with 10 requests at
 **2. The cache.** Booking keeps each event's availability in Redis for up to one second, shared by
 both copies.
 
-| At 400 visits per second | Without Redis | With Redis |
+At 400 visits per second:
+
+| CPU used (100% = one core) | Without Redis | With Redis |
 | --- | --- | --- |
-| Inventory's database, of one CPU core | 277% | **23%** |
-| Inventory's service, of one CPU core | 179% | 17% |
+| Inventory's database | 277% | **23%** |
+| Inventory's service | 179% | **17%** |
 
 Redis answered 79% of all availability reads in that run, with visitors spread evenly over 50 events.
 A crowd on one popular event would share more.
