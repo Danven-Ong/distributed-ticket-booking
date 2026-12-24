@@ -18,6 +18,9 @@ param(
     [ValidateRange(0, 1500)][int]$ProviderDelayMs = 0,
     # Copies of Booking behind the load balancer.
     [ValidateRange(1, 3)][int]$Copies = 2,
+    # Where the load generator runs. Host (Windows, from .cache/tools/k6.exe or PATH) leaves Docker's memory to the
+    # system under test; Docker reproduces the runs made before 22 December 2026.
+    [ValidateSet('Host', 'Docker')][string]$K6 = 'Host',
     # The most customers in progress at once in one stage.
     [int]$MaxCustomers = 1500,
     [string]$ProjectName = 'ticket-booking-load',
@@ -36,6 +39,11 @@ $leftover = @(docker ps -aq --filter "label=com.docker.compose.project=$ProjectN
     @(docker volume ls -q --filter "label=com.docker.compose.project=$ProjectName")
 if ($LASTEXITCODE -ne 0) { throw 'Docker is not running' }
 if ($leftover) { throw "Project $ProjectName already exists. Remove it first: docker compose -p $ProjectName down --volumes" }
+$k6Program = $null
+if ($K6 -eq 'Host') {
+    $k6Program = (Test-Path .cache/tools/k6.exe) ? (Resolve-Path .cache/tools/k6.exe).Path : (Get-Command k6 -ErrorAction SilentlyContinue).Source
+    if (-not $k6Program) { throw 'k6 not found: put k6.exe in .cache/tools or on PATH, or use -K6 Docker' }
+}
 $busy = @(docker ps --format '{{.Names}}')
 if ($busy) { throw "Other containers are running and would distort the results: $($busy -join ', ')" }
 
@@ -47,6 +55,7 @@ foreach ($line in Get-Content .env.example) { if ($line -match '^([A-Z_]+)=(.*)$
 foreach ($name in $ports.Keys) { $settings[$name] = "$($ports[$name])" }
 $settings.PAYMENT_WORKERS = "$Workers"
 $settings.BOOKING_COPIES = "$Copies"
+$settings.K6_NO_USAGE_REPORT = 'true'
 $settings.SIMULATOR_RESPONSE_DELAY_MS = "$ProviderDelayMs"
 $saved = @{}
 foreach ($name in $settings.Keys) {
@@ -120,7 +129,7 @@ $out = New-Item -ItemType Directory -Force ".cache/load-tests/$stamp-$($Test.ToL
 $reports = @()
 try {
     Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Copies copies of Booking, $Workers payment workers, provider delay $ProviderDelayMs ms)..."
-    Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka simulator app gateway inventory payment reporting prometheus
+    Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka redis simulator app gateway inventory payment reporting prometheus
     $containers = @{}
     foreach ($service in $databases.Keys) { $containers[$service] = docker @compose ps -q $databases[$service] }
     $containers.prometheus = docker @compose ps -q prometheus
@@ -151,6 +160,8 @@ try {
             param($project, $file)
             while ($true) {
                 $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000
+                # Free memory on the laptop itself, which a load generator outside Docker also uses.
+                "$at,$([math]::Round((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024))" | Add-Content ($file -replace 'containers.csv$', 'host-memory.csv')
                 docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' | Where-Object { $_ -like "$project*" } |
                     ForEach-Object { "$at,$_" } | Add-Content $file
             }
@@ -169,11 +180,17 @@ try {
                 $killed
             }
         }
-        $k6 = @('run', '--rm', '--no-deps', '-T', '-e', "SCRIPT=$script", '-e', "STAGES=$($run.Stages -join ',')", '-e', "EVENTS=$Events",
+        $results = $K6 -eq 'Host' ? $folder.FullName.Replace('\', '/') : "/results/$($out.Name)/$($run.Name)"
+        $k6Args = @('-e', "SCRIPT=$script", '-e', "STAGES=$($run.Stages -join ',')", '-e', "EVENTS=$Events",
             '-e', "SEATS=$SeatsPerEvent", '-e', "ACCOUNTS=$Accounts", '-e', "FIRST_PURCHASE=$($run.First)", '-e', "MAX_VUS=$MaxCustomers",
-            '-e', "RESULTS=/results/$($out.Name)/$($run.Name)")
-        if ($Test -eq 'Mixed') { $k6 += '-e', "BROWSE_STAGES=$(($run.Stages | ForEach-Object { $p = $_ -split ':'; "$($p[0]):${BrowseRate}:$($p[2])" }) -join ',')" }
-        docker @compose --progress quiet @k6 k6 run --quiet --log-format raw --console-output "/results/$($out.Name)/$($run.Name)/purchases.jsonl" "/scripts/$script.js" *> (Join-Path $folder 'k6.log')
+            '-e', "RESULTS=$results")
+        if ($Test -eq 'Mixed') { $k6Args += '-e', "BROWSE_STAGES=$(($run.Stages | ForEach-Object { $p = $_ -split ':'; "$($p[0]):${BrowseRate}:$($p[2])" }) -join ',')" }
+        if ($K6 -eq 'Host') {
+            & $k6Program run --quiet --log-format raw @k6Args -e "BASE_URL=http://127.0.0.1:$($ports.APP_PORT)" `
+                --console-output "$results/purchases.jsonl" "load-tests/$script.js" *> (Join-Path $folder 'k6.log')
+        } else {
+            docker @compose --progress quiet run --rm --no-deps -T @k6Args k6 run --quiet --log-format raw --console-output "$results/purchases.jsonl" "/scripts/$script.js" *> (Join-Path $folder 'k6.log')
+        }
         $k6Exit = $LASTEXITCODE
         $killedAt = $killer ? (Receive-Job $killer -Wait -AutoRemoveJob) : $null
         Stop-Job $sampler; Remove-Job $sampler -Force
@@ -253,6 +270,8 @@ CREATE TABLE provider_call(id uuid, called_at timestamptz);
             $stage.database_connections_max = Get-Metric "max by (service) (max_over_time(hikaricp_connections_active$window))" $to
         }
         if ($swapped -gt 1000) { $problems.Add("memory ran short: $swapped pages swapped") }
+        $hostFree = @(Get-Content "$folder/host-memory.csv" -ErrorAction SilentlyContinue | ForEach-Object { [int]($_ -split ',')[1] } | Measure-Object -Minimum).Minimum
+        if ($hostFree -and $hostFree -lt 500) { $problems.Add("the laptop itself ran short of memory: $hostFree MB free") }
         $sql = [ordered]@{}
         foreach ($service in 'booking', 'inventory', 'payment') {
             $row = (Invoke-Sql $service @'
@@ -270,8 +289,12 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
                 $browse["$($Matches[1]) $($Matches[2])"] = [ordered]@{ count = $v.count; ms_p50 = [math]::Round($v.'p(50)', 1); ms_p95 = [math]::Round($v.'p(95)', 1); ms_p99 = [math]::Round($v.'p(99)', 1); failed = $failed }
             }
         }
-        $report = [ordered]@{ test = $Test; run = $run.Name; copies = $Copies; workers = $Workers; copy_killed_at_ms = $killedAt; provider_delay_ms = $ProviderDelayMs; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
-            swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse }
+        # How availability was answered since the stack started: from Redis, by one live read, or by sharing another's live read.
+        $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        $cache = [ordered]@{}
+        foreach ($kind in 'hit', 'miss', 'shared') { $cache[$kind] = (Get-Metric "sum by (service) (max_over_time(booking_availability_reads_total{result='$kind'}[1h]))" $now).booking }
+        $report = [ordered]@{ test = $Test; run = $run.Name; copies = $Copies; workers = $Workers; copy_killed_at_ms = $killedAt; provider_delay_ms = $ProviderDelayMs; k6 = $K6; host_memory_free_min_mb = $hostFree; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
+            swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse; availability_reads = $cache }
         $report | ConvertTo-Json -Depth 8 | Set-Content "$folder/report.json"
         $reports += $report
         Write-Output ($report.valid ? "  VALID, drained in $drainSeconds s" : "  INVALID: $($problems -join '; ')")

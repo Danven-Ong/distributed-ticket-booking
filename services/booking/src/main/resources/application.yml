@@ -17,6 +17,15 @@ spring:
     hikari:
       maximum-pool-size: 10
       connection-timeout: 5000
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      # Reading Inventory instead takes a few milliseconds, so waiting longer for Redis is never worth it.
+      connect-timeout: 100ms
+      timeout: 100ms
+      repositories:
+        enabled: false
   flyway:
     clean-disabled: true
     validate-on-migrate: true
@@ -81,6 +90,10 @@ management:
     web:
       exposure:
         include: health,info,prometheus
+  health:
+    redis:
+      # The cache is optional, so Redis never decides whether Booking is healthy.
+      enabled: false
   endpoint:
     health:
       show-details: never
@@ -96,6 +109,11 @@ payment:
   # Payment is driven over Kafka (payment.commands.v1 / payment.results.v1); there is no Booking->Payment HTTP.
   recovery-budget: PT2M
   reconcile-delay-ms: 1000
+availability:
+  cache:
+    # Reuse an event's seat availability for up to this long; Redis being down only makes reads live again.
+    enabled: ${AVAILABILITY_CACHE_ENABLED:false}
+    lifetime: ${AVAILABILITY_CACHE_LIFETIME:PT1S}
 catalog:
   operator-token: ${CATALOG_OPERATOR_TOKEN:}
 messaging:

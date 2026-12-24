@@ -10,7 +10,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.*;
 import java.util.*;
 
-/** One PostgreSQL statement supplies a committed allocation snapshot and one expiry cutoff. */
+/**
+ * One PostgreSQL statement supplies a committed allocation snapshot and one expiry cutoff. Seats are collected in a
+ * subquery: joined to the event directly, every seat row would carry and be grouped by the whole snapshot text.
+ */
 @Repository
 public class SeatAvailabilityRepository {
     private final JdbcTemplate db;
@@ -26,12 +29,12 @@ public class SeatAvailabilityRepository {
                 db.query(
                         """
  SELECT c.snapshot,statement_timestamp() AS as_of,
- COALESCE(jsonb_agg(jsonb_build_object('seatId',s->>'id','status',CASE WHEN a.booking_id IS NOT NULL THEN 'BOOKED'
+ COALESCE((SELECT jsonb_agg(jsonb_build_object('seatId',s->>'id','status',CASE WHEN a.booking_id IS NOT NULL THEN 'BOOKED'
  WHEN h.released_at IS NULL AND h.expires_at>statement_timestamp() THEN 'HELD' ELSE 'AVAILABLE' END)
- ORDER BY s->>'label',s->>'id') FILTER(WHERE s IS NOT NULL),'[]'::jsonb)::text AS seats
- FROM inventory.catalog c LEFT JOIN LATERAL jsonb_array_elements(c.snapshot::jsonb->'seats') s ON TRUE
+ ORDER BY s->>'label',s->>'id') FROM jsonb_array_elements(c.snapshot::jsonb->'seats') s
  LEFT JOIN inventory.allocation a ON a.occurrence_id=c.occurrence_id AND a.seat_id=(s->>'id')::uuid
- LEFT JOIN inventory.hold h ON h.id=a.hold_id WHERE c.occurrence_id=? GROUP BY c.snapshot
+ LEFT JOIN inventory.hold h ON h.id=a.hold_id),'[]'::jsonb)::text AS seats
+ FROM inventory.catalog c WHERE c.occurrence_id=?
  """,
                         (r, n) -> {
                             var c = json.readValue(r.getString("snapshot"), Catalog.class);

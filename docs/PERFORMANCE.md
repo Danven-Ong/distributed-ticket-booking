@@ -15,6 +15,9 @@ system keeps up.
 
 Measured on 19 and 20 December 2026.
 
+**Reading the results.** **p50**: half of the requests took this long or less. **p95**: 95% took
+this long or less. **% failed**: how many requests out of every 100 got an error instead of an answer.
+
 ## Setup
 
 - One laptop (Ryzen 7 7735U, 16 threads; 7.7 GB of memory for Docker) runs everything: one copy
@@ -135,11 +138,11 @@ builds. It recovered in two of three such runs (none of three before the last tw
 Nginx shares requests between two copies of Booking, which share one database. The same rising run
 as in step 3, with one copy and with two:
 
-| Arriving per second | One copy: completed, p50 | Two copies: completed, p50 |
+| Arriving per second | One copy: completed per second, p50 | Two copies: completed per second, p50 |
 | --- | --- | --- |
-| 8–18 | all of them, 1.6 s | all of them, 1.6 s |
+| 8–18 | all, 1.6 s | all, 1.6 s |
 | 20 | 19.9, 1.6 s | 19.9, 1.6 s |
-| 22 | 15.0, 12.9 s | 18.5, 4.2 s |
+| 22 | 15.0, 12.9 s | **18.5, 4.2 s** |
 
 - **A second copy does not raise the limit here**, because everything shares one laptop and one
   database. It slows down less past the limit, and Reporting stays up to date at 20 per second,
@@ -163,31 +166,49 @@ pause and then finish. A hold request that waits more than 28 s is rejected, tho
 
 ## Browsing
 
-Measured before the fixes and the load balancer, and to be measured again before Redis is added.
-It held to about 100 visits per second.
+One visit loads the event list, one event's 200 seats and their live availability. The limit was
+always availability: the other two pages answered within 10 ms.
 
-One visit loads the event list, one event's 200 seats and their live availability. The stages
-last 60 s each and come from two runs. The second one (100 started cold, 120 and 140) ran on
-battery, so its times are worse than they would be plugged in.
+Measured on 22 December 2026, on mains power, with two copies of Booking and 50 events. The load
+generator ran on Windows, outside Docker, so compare these numbers only with each other. Each rate
+was held for 60 s.
 
-| Visits per second | Availability, p50 | Availability, p95 | Availability requests failed |
+Each cell shows p95, then the % of requests that failed.
+
+| Visits per second | Original: p95, % failed | Faster query: p95, % failed | Faster query + Redis: p95, % failed |
 | --- | --- | --- | --- |
-| 25 | 42 ms | 70 ms | 0% |
-| 50 | 46 ms | 75 ms | 0% |
-| 100, load raised gradually | 65 ms | 103 ms | 0% |
-| 100, started cold | 329 ms | 1.8 s | 3% |
-| 120 | 1.4 s | 2.1 s | 21% |
-| 140 | 2.9 s | 4.1 s | 50% |
+| 100 | 160 ms, 0% | 11 ms, 0% | 14 ms, 0% |
+| 150 | 2.0 s, 95% | 12 ms, 0% | 12 ms, 0% |
+| 200 | 2.1 s, 100% | 13 ms, 0% | 12 ms, 0% |
+| 300 | not run (100% failed at 200) | 18 ms, 0% | 12 ms, 0% |
+| 400 | not run (100% failed at 200) | 2.4 s, 4.7% | **13 ms, 0%** |
 
-- The event list and seat pages stayed under 7 ms at p95 up to 100 visits per second when the
-  load rose gradually.
-- The limit is the availability query. Inventory's database used about 9 of 16 CPU threads, close
-  to one for each of its 10 connections. Booking gives up on Inventory after 2 s, which is the
-  likely cause of the failures.
-- **Both runs were marked invalid**, because past the limit so many visitors were waiting that
-  some never arrived. Rates of 120 and above show that the system is overloaded, not exact times.
-- Starting straight at 100 per second failed 83% of availability requests during the 45 s
-  warm-up, so a sudden rush is worse than the table suggests.
+**1. The query.** Each seat row carried the event's whole saved text (about 18,000 characters), and
+the rows were then sorted and grouped by it. Collecting the seats in a subquery gives the same answer
+without that: 3.4 ms instead of about 20 ms in the database, with 10 requests at once.
+
+**2. The cache.** Booking keeps each event's availability in Redis for up to one second, shared by
+both copies.
+
+At 400 visits per second:
+
+| CPU used (100% = one core) | Without Redis | With Redis |
+| --- | --- | --- |
+| Inventory's database | 277% | **23%** |
+| Inventory's service | 179% | **17%** |
+
+Redis answered 79% of all availability reads in that run, with visitors spread evenly over 50 events.
+A crowd on one popular event would share more.
+
+- **It cannot oversell.** Availability is only advice; a hold is decided by Inventory's own
+  transaction. A seat may look free for up to a second after it is taken, and holding it then fails.
+- **Redis is optional.** If it is down or takes over 100 ms, Booking reads Inventory directly and
+  leaves Redis alone for a second.
+- **None of these runs passed the strict check that every visitor arrived.** Without Redis, hundreds
+  were missing past the limit. With Redis, 13 and 14 were missing in two runs, nearly all during the
+  warm-up, before the reported minutes. The second run repeated the result: 400 per second, p95
+  14 ms, no failures.
+- **400 is the highest rate tested**, not the limit.
 
 ### Browsing and buying together
 
@@ -196,7 +217,8 @@ browsing (p50 1.6 s, p95 2.1 s) and no browsing request failed. This was one run
 
 ## Limits of these numbers
 
-- The load generator shares the laptop with the system, and nothing crosses a real network.
+- The load generator shares the laptop with the system, and nothing crosses a real network. It ran
+  inside Docker for the purchase steps and on Windows for browsing.
 - Runs last minutes, not hours, and start with nearly empty databases.
 - Customers never compete for the same seat.
 - Mixed load near either limit was not tested.

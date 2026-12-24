@@ -26,7 +26,7 @@ and POST/DELETE also need CSRF; fetch a fresh token after login or logout.
 | `/events/{id}/availability` | `{occurrenceId, startsAt, asOf, seats: [{id, status}]}` |
 
 Limit 1–100 (default 20); offset 0–10000. Seat status is `AVAILABLE`, `HELD` or
-`BOOKED`, as of the Inventory snapshot time `asOf`. Availability returns 404 for an
+`BOOKED`, as of the Inventory snapshot time `asOf`, up to a second earlier. Availability returns 404 for an
 unpublished Catalog and 503 when Inventory is unavailable.
 
 ## Holds
