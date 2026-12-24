@@ -3,6 +3,10 @@ param([string]$ApiBase = 'http://127.0.0.1:8080/api/v1', [guid]$OccurrenceId = '
 $ErrorActionPreference = 'Stop'
 $page = "$($ApiBase.TrimEnd('/'))/events/$OccurrenceId/availability"
 
+# A copy's first Redis connection can exceed the 100 ms limit, and it then skips Redis for a second. Get that over with.
+1..4 | ForEach-Object { Invoke-RestMethod $page | Out-Null }
+Start-Sleep -Milliseconds 1200
+
 # Quick reads must share snapshots (about one per second); a new one must appear once the lifetime has passed.
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $times = 1..20 | ForEach-Object { (Invoke-RestMethod $page).asOf }
