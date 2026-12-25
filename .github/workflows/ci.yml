@@ -27,8 +27,8 @@ env:
   # Cleanup runs every few seconds in CI so the retention smoke observes it.
   MESSAGING_CLEANUP_INTERVAL: PT5S
   MESSAGING_CLEANUP_INITIAL_DELAY: PT5S
-# Four independent checks that start at once. System tests and the scan build the jars themselves (about two minutes)
-# instead of waiting for the full test job.
+# Four independent checks that start at once; on main, publishing follows when all four pass. System tests and the scan
+# build the jars themselves (about two minutes) instead of waiting for the full test job.
 jobs:
   tests:
     name: Unit and integration tests
@@ -203,3 +203,40 @@ jobs:
         with:
           name: security-reports
           path: .cache/security/*.json
+
+  # Every job gets a fresh machine, so the images are built and scanned again here: what is published is what was scanned.
+  publish-images:
+    name: Publish images
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [tests, system-tests, containers, security-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+      - name: Build the service jars
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp -DskipTests package
+      - name: Configure hosted runner DNS
+        timeout-minutes: 1
+        run: ./.github/scripts/runner-dns.sh
+      - name: Build the stack images
+        run: docker compose --profile app create --build
+      - name: Scan dependencies and stack images (HIGH and CRITICAL)
+        shell: pwsh
+        run: ./scripts/security-scan.ps1 -ComposeProject distributed-ticket-booking
+      - name: Sign in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish the service images
+        shell: pwsh
+        run: ./.github/scripts/publish-images.ps1 -ComposeProject distributed-ticket-booking -Commit $env:GITHUB_SHA

@@ -25,7 +25,8 @@ Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terrafo
   in Grafana.
 - **Infrastructure as Code:** Terraform deploys the stack to Azure with only SSH exposed.
 - **CI pipeline:** GitHub Actions runs 400+ tests against real PostgreSQL and Kafka
-  (Testcontainers), black-box system tests, container smokes and image scans in parallel.
+  (Testcontainers), black-box system tests, container smokes and image scans in parallel, then
+  publishes the scanned images to GitHub Container Registry.
 
 ## Architecture
 
@@ -124,6 +125,14 @@ docker compose --profile app up --build --detach --wait
 
 Demo data: one concert with six seats, users `alice`/`bob`, password `demo-password`.
 Stop with `docker compose --profile app down` (data is kept).
+
+To skip building the Java services, start with the images CI published instead:
+
+```powershell
+docker compose -f compose.yml -f compose.ghcr.yml --profile app up --detach --wait
+```
+
+Set `IMAGE_TAG` to run one exact commit (`sha-` and its first seven characters); the default is the newest `main`.
 
 To see traces, logs and metrics, start with the observability profile and open Grafana at
 <http://localhost:3000> (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`):
