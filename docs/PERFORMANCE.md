@@ -215,12 +215,63 @@ A crowd on one popular event would share more.
 With 50 visits and 1.2 purchases per second for four minutes, buying was as fast as without
 browsing (p50 1.6 s, p95 2.1 s) and no browsing request failed. This was one run, below both limits.
 
+## Too many buyers: rate limits
+
+Without a limit, a rush makes the system finish less, not more. So Booking lets 10 new holds per second
+through in total, and 10 at once per customer, then one every 6 s. The rest get a quick 429 with a
+time to retry ([how it works](SYSTEM_DESIGN.md)). Customers who already hold seats are never refused.
+
+Measured on 24 December 2026, with two copies of Booking and the load generator on Windows. Refused
+buyers gave up instead of retrying.
+
+### A rush
+
+8 buyers per second for a minute, 30 for two minutes, then 8 again for two minutes.
+
+| During the rush | Without limits, two runs (**not valid**) | With limits (valid) |
+| --- | --- | --- |
+| Purchases finished per second | 3.3–3.4 | **10.0** |
+| Confirmed, p50 | 87–102 s | **1.6 s** |
+| Confirmed, p95 | about 176 s | **2.1 s** |
+| Refused | none | 2,392 of 3,601, within 16 ms (p95) |
+| The two minutes afterwards, p50 | 120–138 s | **1.6 s** |
+
+Both runs without limits ran out of memory, and about 1,700 to 1,900 buyers never arrived because
+earlier ones were still waiting. That is the overload itself, so these runs show the collapse, not an
+exact speed.
+
+### One greedy customer (both runs valid)
+
+One account asks for seats 50 times a second while others buy at 4 per second.
+
+| | Without limits | With limits |
+| --- | --- | --- |
+| Greedy requests let through | all 4,501 | **24** |
+| Everyone else's purchases, p50 | 24.5 s | **1.6 s** |
+
+One of the 361 other buyers was refused too: the greedy customer's first burst had used up the shared
+limit for a moment.
+
+### 200 customers want the same two seats (both runs valid)
+
+| | Without limits | With limits |
+| --- | --- | --- |
+| Customers who got the seats | **1** | **1** |
+| Told the seats were taken | 199 | 11 |
+| Told to try again | none | 188 |
+| Winner's wait for confirmation | 5.9 s | 1.6 s |
+
+**What testing changed.** The limiter first waited up to 100 ms for Redis, like the cache. When 200
+logins kept the laptop busy, 16 went uncounted because Redis seemed to be down. It now waits up to
+500 ms, and in the same test every request was counted.
+
 ## Limits of these numbers
 
 - The load generator shares the laptop with the system, and nothing crosses a real network. It ran
-  inside Docker for the purchase steps and on Windows for browsing.
+  inside Docker for steps 1 to 4 and on Windows for browsing and the rate limits.
 - Runs last minutes, not hours, and start with nearly empty databases.
-- Customers never compete for the same seat.
+- Customers compete for the same seat only in the test of 200 customers.
+- The rate limit tests ran once each per setup, apart from reruns of runs that were not valid.
 - Mixed load near either limit was not tested.
 - A real payment provider may be slower than 0.3 s per call, or limit how many calls it accepts.
 
@@ -232,6 +283,7 @@ Needs Docker Desktop and PowerShell 7, with no other containers running:
 ./load-tests/run.ps1 -Test Smoke    # about 5 minutes
 ./load-tests/run.ps1 -Test Limit    # also Steady, Browse and Mixed
 ./load-tests/run.ps1 -Test Crash    # kills one copy of Booking while customers buy
+./load-tests/run.ps1 -Test Overload -RateLimit    # also Greedy and SameSeats; limits are off without the switch
 ./load-tests/run.ps1 -Test Limit -Copies 1 -Workers 1 -ProviderDelayMs 300
 ```
 

@@ -9,7 +9,7 @@ and amounts are SGD cents. Lifecycle and recovery rules are in the
 | Method and path | Result |
 | --- | --- |
 | GET `/auth/csrf` | `{headerName, token}`; may create an anonymous session |
-| POST `/auth/login` | Form fields `username`, `password`; 200 `{id, username}` |
+| POST `/auth/login` | Form fields `username`, `password`; 200 `{id, username}`; [rate limited](#rate-limits) |
 | GET `/auth/me` | `{id, username}` or 401 |
 | POST `/auth/logout` | 204; invalidate current session and expire cookie |
 
@@ -33,7 +33,7 @@ unpublished Catalog and 503 when Inventory is unavailable.
 
 | Method and path | Body and result |
 | --- | --- |
-| POST `/holds` | `{occurrenceId, seatIds}` plus `Idempotency-Key`; 202 while pending, 200 once completed; stable Location |
+| POST `/holds` | `{occurrenceId, seatIds}` plus `Idempotency-Key`; 202 while pending, 200 once completed; stable Location; [rate limited](#rate-limits) |
 | GET `/holds/{id}` | Owner-only request and lifecycle state, including rejections |
 | DELETE `/holds/{id}` | 202 release operation; Location is its status read |
 | GET `/holds/{id}/release` | Durable release status and reason |
@@ -84,7 +84,20 @@ Errors use Problem Details JSON.
 | 403 | Missing/invalid CSRF, or forbidden authenticated service path |
 | 404 | Missing/foreign-owned resource or occurrence; for Reporting, not yet projected |
 | 409 | Readiness absent, pending hold, changed key binding or ineligible transition |
+| 429 | Too many holds or logins; `Retry-After` says how many seconds to wait |
 | 503 | Live Inventory read unavailable or transient database contention |
+
+### Rate limits
+
+| Request | Limit |
+| --- | --- |
+| POST `/holds`, per account | 10 at once, then one every 6 s |
+| POST `/holds`, all accounts together | 10 per second |
+| POST `/auth/login`, per username and address | 10 at once, then one every 6 s |
+
+A 429 means nothing was saved, so retry with the same `Idempotency-Key`. Repeats of a request count
+too. No other route is limited. Compose turns the limits on; `RATE_LIMIT_ENABLED`,
+`RATE_LIMIT_HOLDS_PER_CUSTOMER`, `RATE_LIMIT_HOLDS_OVERALL` and `RATE_LIMIT_LOGINS` change them.
 
 ## Internal APIs
 

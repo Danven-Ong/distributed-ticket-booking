@@ -42,6 +42,8 @@ server:
         secure: true
         same-site: lax
   port: ${SERVER_PORT:8080}
+  # Takes the customer's address from X-Forwarded-For, but only when a private address such as Nginx's sent it.
+  forward-headers-strategy: native
   shutdown: graceful
   error:
     include-message: never
@@ -114,6 +116,21 @@ availability:
     # Reuse an event's seat availability for up to this long; Redis being down only makes reads live again.
     enabled: ${AVAILABILITY_CACHE_ENABLED:false}
     lifetime: ${AVAILABILITY_CACHE_LIFETIME:PT1S}
+rate-limit:
+  # Counted in Redis, so every copy of Booking shares one count. Without Redis nothing is refused.
+  enabled: ${RATE_LIMIT_ENABLED:false}
+  # Longer than the cache waits: a limit that gives up whenever the machine is busy would fail in the very rush it is for.
+  timeout: 500ms
+  holds-per-customer:
+    requests: ${RATE_LIMIT_HOLDS_PER_CUSTOMER:10}
+    per: PT1M
+  holds-overall:
+    requests: ${RATE_LIMIT_HOLDS_OVERALL:10}
+    per: PT1S
+  # Per username and address together, so nobody can lock another person out from elsewhere.
+  logins:
+    requests: ${RATE_LIMIT_LOGINS:10}
+    per: PT1M
 catalog:
   operator-token: ${CATALOG_OPERATOR_TOKEN:}
 messaging:

@@ -11,6 +11,7 @@ SELECT data->>'stage' AS stage, data->>'outcome' AS outcome, data->>'reason' AS 
        data->>'error' AS error, (data->>'pollErrors')::int AS poll_errors,
        to_timestamp((data->>'startedAt')::bigint / 1000.0) AS started_at,
        (data->>'acceptedMs')::numeric AS accepted_ms, (data->>'holdMs')::numeric AS hold_ms,
+       (data->>'refusedMs')::numeric AS refused_ms,
        (data->>'finishedMs')::numeric AS finished_ms, (data->>'refundMs')::numeric AS refund_ms
 FROM purchase;
 
@@ -26,6 +27,9 @@ SELECT jsonb_pretty(jsonb_agg(to_jsonb(result) ORDER BY result.ordinal)) FROM (
     (SELECT jsonb_build_object(
         'offered_per_second', round(count(*) / s.seconds::numeric, 2),
         'accepted_per_second', round(count(accepted_ms) / s.seconds::numeric, 2),
+        'refused_per_second', round(count(refused_ms) / s.seconds::numeric, 2),
+        'refuse_ms_p50', percentile_disc(0.50) WITHIN GROUP (ORDER BY refused_ms),
+        'refuse_ms_p95', percentile_disc(0.95) WITHIN GROUP (ORDER BY refused_ms),
         'accept_ms_p50', percentile_disc(0.50) WITHIN GROUP (ORDER BY accepted_ms),
         'accept_ms_p95', percentile_disc(0.95) WITHIN GROUP (ORDER BY accepted_ms),
         'confirm_ms_p50', percentile_disc(0.50) WITHIN GROUP (ORDER BY finished_ms) FILTER (WHERE outcome = 'CONFIRMED'),

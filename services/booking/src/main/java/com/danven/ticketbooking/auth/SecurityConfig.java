@@ -1,8 +1,11 @@
 package com.danven.ticketbooking.auth;
 
+import com.danven.ticketbooking.platform.redis.RateLimiter;
+
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.autoconfigure.web.server.ManagementPortType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,6 +15,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -31,12 +35,15 @@ class SecurityConfig {
      * @param http framework security builder
      * @param json application JSON serializer
      * @param env decides whether metrics are on a separate management port
+     * @param limiter absent when rate limiting is off
      * @return API security chain, allowing public catalog GETs and health probes, and Prometheus metrics only when they
      *     are on the separate management port (which Compose never publishes)
      * @throws Exception if the security chain cannot be built
      */
     @Bean
-    SecurityFilterChain securityFilterChain(HttpSecurity http, ObjectMapper json, Environment env) throws Exception {
+    SecurityFilterChain securityFilterChain(
+            HttpSecurity http, ObjectMapper json, Environment env, ObjectProvider<RateLimiter> limiter)
+            throws Exception {
         boolean separateManagementPort = ManagementPortType.get(env) == ManagementPortType.DIFFERENT;
         http.authorizeHttpRequests(
                         rules ->
@@ -86,6 +93,11 @@ class SecurityConfig {
                                         .deleteCookies("SESSION")
                                         .logoutSuccessHandler(
                                                 (request, response, authentication) -> response.setStatus(204)));
+        // After the session and CSRF checks, before the password check. Not a bean, or it would also run before security.
+        limiter.ifAvailable(
+                active ->
+                        http.addFilterBefore(
+                                new RateLimitFilter(active), UsernamePasswordAuthenticationFilter.class));
         return http.build();
     }
 
