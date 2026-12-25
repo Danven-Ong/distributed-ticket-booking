@@ -1,0 +1,24 @@
+# Runs the five services from the images CI published, instead of building them:
+#   docker compose -f compose.yml -f compose.ghcr.yml --profile app up --detach --wait
+# IMAGE_TAG picks a version: main (newest) or one commit (sha- and its first seven characters).
+services:
+  app:
+    image: ${IMAGE_REGISTRY:-ghcr.io/danven-ong/distributed-ticket-booking}/booking:${IMAGE_TAG:-main}
+    pull_policy: always
+    build: !reset null
+  inventory:
+    image: ${IMAGE_REGISTRY:-ghcr.io/danven-ong/distributed-ticket-booking}/inventory:${IMAGE_TAG:-main}
+    pull_policy: always
+    build: !reset null
+  payment:
+    image: ${IMAGE_REGISTRY:-ghcr.io/danven-ong/distributed-ticket-booking}/payment:${IMAGE_TAG:-main}
+    pull_policy: always
+    build: !reset null
+  simulator:
+    image: ${IMAGE_REGISTRY:-ghcr.io/danven-ong/distributed-ticket-booking}/payment-simulator:${IMAGE_TAG:-main}
+    pull_policy: always
+    build: !reset null
+  reporting:
+    image: ${IMAGE_REGISTRY:-ghcr.io/danven-ong/distributed-ticket-booking}/reporting:${IMAGE_TAG:-main}
+    pull_policy: always
+    build: !reset null
