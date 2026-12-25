@@ -9,10 +9,10 @@ Everyday tools first; one-time upgrade runbooks are at the end.
 | [messaging-offsets.ps1](messaging-offsets.ps1) | Check consumer positions against retained data; acknowledge lost records for a refused partition |
 | [reporting-rebuild.ps1](reporting-rebuild.ps1) | Offline rebuild of Reporting's projections from the fact topics |
 | [security-scan.ps1](security-scan.ps1) | Scan executable JARs and project images |
-| [m4-cutover/export.ps1](m4-cutover/export.ps1) | Upgrade: read-only Booking/Payment export for the Inventory cutover |
-| [m4-cutover/prepare-inventory.cjs](m4-cutover/prepare-inventory.cjs) | Upgrade: build a reviewable Inventory import plan offline (Node.js 24) |
-| [m4-cutover/inventory-cutover.ps1](m4-cutover/inventory-cutover.ps1) | Upgrade: import, verify and fence the source, then activate Inventory |
-| [m4-cutover/payment-cutover-check.ps1](m4-cutover/payment-cutover-check.ps1) | Upgrade: read-only before/after evidence for the Payment driver cutover |
+| [cutover/export.ps1](cutover/export.ps1) | Upgrade: read-only Booking/Payment export for the Inventory cutover |
+| [cutover/prepare-inventory.cjs](cutover/prepare-inventory.cjs) | Upgrade: build a reviewable Inventory import plan offline (Node.js 24) |
+| [cutover/inventory-cutover.ps1](cutover/inventory-cutover.ps1) | Upgrade: import, verify and fence the source, then activate Inventory |
+| [cutover/payment-cutover-check.ps1](cutover/payment-cutover-check.ps1) | Upgrade: read-only before/after evidence for the Payment driver cutover |
 
 ## Message repair
 
@@ -186,7 +186,7 @@ Data created before Inventory owned allocation must be migrated once:
    old application processes. Take database backups.
 2. Run `export.ps1` with explicit Booking/Payment container, database and user
    names, writing to the ignored `backups/` folder.
-3. Run `node scripts/m4-cutover/prepare-inventory.cjs <export-dir> <plan.json>` and
+3. Run `node scripts/cutover/prepare-inventory.cjs <export-dir> <plan.json>` and
    review the plan. It refuses unresolved financial work and preserves IDs, history,
    prices and current ownership.
 4. Start only the upgraded Inventory (it starts inactive) and run

@@ -20,7 +20,7 @@ $active = 'SELECT active FROM inventory.authority WHERE singleton;' |
     docker exec -i $inventory psql -X -qAt -U inventory -d inventory
 if ($LASTEXITCODE -ne 0) { throw 'Could not read Inventory activation' }
 if ($active -ne 't') {
-    ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer $booking -InventoryContainer $inventory | Out-Null
+    ./scripts/cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer $booking -InventoryContainer $inventory | Out-Null
     Write-Output 'Fresh install: Inventory activated as the seat allocator.'
 }
 
