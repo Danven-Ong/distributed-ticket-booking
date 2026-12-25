@@ -153,6 +153,9 @@ jobs:
       - name: Kafka topic and group isolation
         shell: pwsh
         run: ./.github/scripts/kafka-acl-smoke.ps1 -ComposeProject distributed-ticket-booking
+      - name: Rate limits, then without Redis
+        shell: pwsh
+        run: ./.github/scripts/rate-limit-smoke.ps1
       - name: Purchase with one copy of Booking stopped
         shell: pwsh
         run: |

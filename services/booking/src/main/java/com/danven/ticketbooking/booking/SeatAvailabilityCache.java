@@ -1,12 +1,11 @@
 package com.danven.ticketbooking.booking;
 
+import com.danven.ticketbooking.platform.redis.OptionalRedis;
+
 import io.micrometer.core.instrument.MeterRegistry;
 
-import org.slf4j.*;
-import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
@@ -22,15 +21,12 @@ import java.util.function.Supplier;
  * <p>Redis is optional at runtime. When it fails or is slow, reads go to Inventory and Redis is left alone for a second.
  */
 class SeatAvailabilityCache {
-    private static final Logger log = LoggerFactory.getLogger(SeatAvailabilityCache.class);
-    private static final Duration PAUSE = Duration.ofSeconds(1);
-
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final Duration lifetime;
     private final MeterRegistry metrics;
     private final ConcurrentMap<UUID, CompletableFuture<SeatAvailabilityResponse>> loading = new ConcurrentHashMap<>();
-    private volatile long pausedAt = System.nanoTime() - PAUSE.toNanos();
+    private final OptionalRedis optional = new OptionalRedis("Availability cache", "reading Inventory instead");
 
     /**
      * @param redis client with short timeouts; a slow Redis must cost less than the read it saves
@@ -93,40 +89,25 @@ class SeatAvailabilityCache {
     }
 
     private SeatAvailabilityResponse read(UUID event) {
-        if (paused()) {
-            return null;
-        }
-        try {
-            String saved = redis.opsForValue().get(key(event));
-            return saved == null ? null : json.readValue(saved, SeatAvailabilityResponse.class);
-        } catch (DataAccessException | JacksonException failure) {
-            pause(failure);
-            return null;
-        }
+        return optional.ask(
+                () -> {
+                    String saved = redis.opsForValue().get(key(event));
+                    return saved == null ? null : json.readValue(saved, SeatAvailabilityResponse.class);
+                },
+                null);
     }
 
     /** A read that took part of the lifetime is kept for the rest of it, so a slow answer is never reused late. */
     private void save(UUID event, SeatAvailabilityResponse answer, long started) {
         long left = lifetime.toMillis() - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
-        if (left <= 0 || paused()) {
-            return;
+        if (left > 0) {
+            optional.ask(
+                    () -> {
+                        redis.opsForValue().set(key(event), json.writeValueAsString(answer), Duration.ofMillis(left));
+                        return null;
+                    },
+                    null);
         }
-        try {
-            redis.opsForValue().set(key(event), json.writeValueAsString(answer), Duration.ofMillis(left));
-        } catch (DataAccessException | JacksonException failure) {
-            pause(failure);
-        }
-    }
-
-    private boolean paused() {
-        return System.nanoTime() - pausedAt < PAUSE.toNanos();
-    }
-
-    private void pause(Exception failure) {
-        if (!paused()) {
-            log.warn("Availability cache unavailable, reading Inventory instead: {}", failure.getClass().getSimpleName());
-        }
-        pausedAt = System.nanoTime();
     }
 
     private SeatAvailabilityResponse counted(String result, SeatAvailabilityResponse answer) {

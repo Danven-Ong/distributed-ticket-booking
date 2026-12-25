@@ -1,6 +1,7 @@
 // Customers buying tickets: hold two seats, check out, wait until confirmed. Every tenth one then cancels and waits for
 // the refund. "202 accepted" is recorded separately from "confirmed": only the second is a finished purchase.
-// Each purchase gets its own seats, so nobody competes for the same seat. One JSON line per purchase goes to the log.
+// Each purchase gets its own seats, except in the "together" stage, where everyone wants the same two. A customer
+// refused by the rate limit (429) gives up at once. One JSON line per purchase goes to the log.
 import http from 'k6/http';
 import { sleep } from 'k6';
 import exec from 'k6/execution';
@@ -24,12 +25,17 @@ for (const stage of plan) {
   stage.first = first;
   first += Math.ceil(stage.rate * stage.seconds) + 2;
 }
+const GREEDY = Number(__ENV.GREEDY_RATE || 0);
+const BUYERS = GREEDY ? ACCOUNTS - 1 : ACCOUNTS; // The last account is then the greedy customer.
 const browsing = __ENV.BROWSE_STAGES ? stages(__ENV.BROWSE_STAGES) : [];
 
 export const options = {
   setupTimeout: '5m',
   scenarios: Object.fromEntries([
-    ...plan.map((s) => [s.name, arrivals(s, 'purchase', Math.max(30, s.seconds * 0.6), Number(__ENV.MAX_VUS))]),
+    ...plan.map((s) => [s.name, s.name === 'together'
+      ? { executor: 'per-vu-iterations', exec: 'purchase', vus: ACCOUNTS, iterations: 1, startTime: `${s.start}s`, maxDuration: '330s' }
+      : arrivals(s, 'purchase', Math.max(30, s.seconds * 0.6), Number(__ENV.MAX_VUS))]),
+    ...plan.filter((s) => GREEDY && s.name !== 'warmup').map((s) => ['greedy', arrivals({ ...s, rate: GREEDY }, 'greedy', 2, 300)]),
     ...browsing.map((s) => [`browse_${s.name}`, arrivals(s, 'visit', 1, Number(__ENV.MAX_VUS))]),
   ]),
   thresholds: breakdown(browsing),
@@ -60,7 +66,23 @@ export function setup() {
   return sessions;
 }
 
+/** One account asking for seats again and again, far faster than a person would. */
+export function greedy(sessions) {
+  const number = exec.scenario.iterationInTest;
+  const seat = 1 + (number % SEATS);
+  const response = http.post(`${API}/holds`, JSON.stringify({ occurrenceId: eventId(EVENTS + 1), seatIds: [seatId(EVENTS + 1, seat)] }), {
+    headers: { ...sessions[BUYERS], 'Content-Type': 'application/json', 'Idempotency-Key': `greedy-${number}` },
+    tags: { name: 'greedy_hold' }, timeout: '30s',
+  });
+  console.log(JSON.stringify({ stage: 'greedy', startedAt: Date.now(), outcome: `HTTP_${response.status}`, pollErrors: 0 }));
+}
+
+function seatId(event, seat) {
+  return `20000000-0000-0000-${String(event).padStart(4, '0')}-${String(seat).padStart(12, '0')}`;
+}
+
 function json(response) {
+  if (response.status === 429) throw Object.assign(new Error('refused'), { refused: response.json().detail });
   if (response.status < 200 || response.status > 299) {
     throw new Error(`${response.request.method} ${response.request.url} -> ${response.status || response.error_code}`);
   }
@@ -70,7 +92,7 @@ function json(response) {
 export function purchase(sessions) {
   const stage = plan.find((s) => s.name === exec.scenario.name);
   const number = stage.first + exec.scenario.iterationInTest;
-  const session = sessions[number % ACCOUNTS];
+  const session = sessions[number % BUYERS];
   const started = Date.now();
   const since = () => Date.now() - started;
   const record = { stage: stage.name, number, startedAt: started, outcome: 'ERROR', pollErrors: 0 };
@@ -95,15 +117,15 @@ export function purchase(sessions) {
   };
 
   try {
-    const event = 1 + (number % EVENTS);
-    const seat = 1 + 2 * Math.floor(number / EVENTS);
+    const together = stage.name === 'together';
+    const event = together ? EVENTS + 1 : 1 + (number % EVENTS);
+    const seat = together ? 1 : 1 + 2 * Math.floor(number / EVENTS);
     if (seat + 1 > SEATS) {
       record.outcome = 'NO_SEATS_LEFT';
       return;
     }
     record.deadline = PATIENCE_MS;
-    const seatId = (n) => `20000000-0000-0000-${String(event).padStart(4, '0')}-${String(n).padStart(12, '0')}`;
-    let hold = post('hold', '/holds', { occurrenceId: eventId(event), seatIds: [seatId(seat), seatId(seat + 1)] });
+    let hold = post('hold', '/holds', { occurrenceId: eventId(event), seatIds: [seatId(event, seat), seatId(event, seat + 1)] });
     record.acceptedMs = since();
     hold = waitFor('hold_status', `/holds/${hold.id}`, (h) => h.creationStatus !== 'PENDING');
     record.holdMs = since();
@@ -127,6 +149,12 @@ export function purchase(sessions) {
     record.cancel = 'REFUNDED';
     record.refundMs = since() - cancelStarted;
   } catch (failure) {
+    if (failure.refused) {
+      record.outcome = 'REFUSED';
+      record.reason = failure.refused.startsWith('Many') ? 'overall' : 'customer';
+      record.refusedMs = since();
+      return;
+    }
     record.error = String(failure.message || failure).replace(/[0-9a-f-]{36}/g, '{id}');
     if (record.error.startsWith('timed out')) record[record.cancel ? 'cancel' : 'outcome'] = 'TIMED_OUT';
   } finally {

@@ -19,6 +19,8 @@ Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terrafo
   loses no purchase.
 - **Cached reads:** Redis holds seat availability for a second, cutting the load on Inventory's
   database twelvefold at 400 visits per second.
+- **Rate limited:** both copies of Booking share one count in Redis. With 30 buyers arriving per
+  second, 10 are served in the usual 1.6 s and the rest get a quick 429.
 - **Distributed tracing:** OpenTelemetry traces across HTTP and Kafka, with logs and metrics,
   in Grafana.
 - **Infrastructure as Code:** Terraform deploys the stack to Azure with only SSH exposed.
@@ -81,7 +83,8 @@ yet. Payments are simulated. Kafka uses SASL over plaintext on loopback.
 
 Load tests found each bottleneck, and the fixes took one laptop from under 2 purchases per second
 to 8, confirmed by repeated runs, and up to 20 in a single run. A better query and a Redis cache
-took browsing from about 100 visits per second to 400 ([performance](docs/PERFORMANCE.md)).
+took browsing from about 100 visits per second to 400. In a rush of 30 buyers per second, rate limits
+keep purchases at 10 per second instead of collapsing to about 3 ([performance](docs/PERFORMANCE.md)).
 
 ## Observability
 

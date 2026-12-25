@@ -39,7 +39,7 @@ flowchart LR
     end
     N --> B1
     N --> B2
-    B -->|Seat availability| RC[(Redis cache<br/>of Inventory seats)]
+    B -->|Seat availability, rate limits| RC[(Redis)]
     B <-->|Commands and results| K[Kafka]
     K <-->|Allocation commands and results| I[Inventory]
     K <-->|Financial commands and results| P[Payment]
@@ -57,7 +57,7 @@ flowchart LR
 | --- | --- | --- |
 | Nginx | Shares requests between the copies of Booking; skips one that is down | Customer HTTP |
 | Booking | Customer APIs, Catalog/Auth, purchase terms, bookings and saga coordination | Customer HTTP; Kafka; authenticated Inventory reads |
-| Redis | One-second cache of Inventory's seat availability, shared by the copies of Booking; optional | Booking only |
+| Redis | One-second cache of Inventory's seat availability, and rate-limit counts, shared by the copies of Booking; optional | Booking only |
 | Inventory | Holds, expiry, allocation, finalization and release | Kafka; authenticated HTTP reads |
 | Payment | Financial attempts, refunds and provider reconciliation | Kafka; provider HTTP; read-only diagnostic HTTP |
 | Reporting | Independent booking and cash-flow projections; never authorizes work | Kafka facts; writes only quarantine diagnostics |
@@ -77,6 +77,22 @@ shared by both copies. When it expires, simultaneous requests in one copy share 
 Inventory. Failures are never saved, and an answer that took part of the second is kept only for the
 rest of it. It is safe to be slightly old because only Inventory's hold transaction allocates a seat.
 Redis stores nothing on disk, and when it is down or slow, Booking reads Inventory directly.
+
+**Rate limits.** New holds are limited per account and in total, and logins per username and address
+([values](api.md#rate-limits)). Checkout, payment and cancellation are not: those customers already hold
+seats, so refusing them would strand a purchase.
+
+- Each limit is a token bucket in Redis, because a count kept in each copy of Booking would allow double.
+  One Lua script checks and takes the tokens in a single step, so two copies cannot both take the last
+  one, and a refused request uses up neither hold limit.
+- The limits protect speed, not correctness: PostgreSQL alone prevents double booking. So when Redis is
+  down or slower than half a second, requests go ahead uncounted and Redis is left alone for a second.
+  Refusing everyone would turn a Redis failure into an outage. The cost is no protection until Redis is
+  back.
+- `booking_rate_limit_requests_total` counts requests that were allowed, refused by either limit, or
+  unchecked.
+- Not covered: guessing many usernames from one address. A refused hold still reads the session from the
+  database.
 
 ## Data models
 

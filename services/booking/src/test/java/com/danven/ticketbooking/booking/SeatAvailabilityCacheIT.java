@@ -2,15 +2,15 @@ package com.danven.ticketbooking.booking;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.ticketbooking.platform.redis.RedisServer;
+
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 import org.junit.jupiter.api.*;
-import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
-import org.springframework.data.redis.connection.lettuce.*;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
-import org.testcontainers.containers.GenericContainer;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -24,7 +24,7 @@ import java.util.function.Supplier;
 /** The cache against a real Redis: sharing, expiry, crowds, failures and a Redis that stops answering. */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SeatAvailabilityCacheIT {
-    final GenericContainer<?> server = new GenericContainer<>("redis:8.12.2-alpine").withExposedPorts(6379);
+    final RedisServer server = new RedisServer();
     final ObjectMapper json = JsonMapper.builder().build();
     final AtomicInteger reads = new AtomicInteger();
     LettuceConnectionFactory connections;
@@ -32,12 +32,7 @@ class SeatAvailabilityCacheIT {
     @BeforeAll
     void start() {
         server.start();
-        connections =
-                new LettuceConnectionFactory(
-                        new RedisStandaloneConfiguration(server.getHost(), server.getMappedPort(6379)),
-                        LettuceClientConfiguration.builder().commandTimeout(Duration.ofMillis(100)).build());
-        connections.afterPropertiesSet();
-        connections.start();
+        connections = server.connect(RedisServer.PATIENT);
     }
 
     @AfterAll
@@ -109,7 +104,13 @@ class SeatAvailabilityCacheIT {
     @Test
     void aRedisThatStopsAnsweringOnlyCostsTheTimeoutAndIsUsedAgainAfterwards() throws Exception {
         UUID event = UUID.randomUUID();
-        var cache = cache(Duration.ofSeconds(30));
+        var impatient = server.connect(RedisServer.SHORT);
+        var cache =
+                new SeatAvailabilityCache(
+                        new StringRedisTemplate(impatient),
+                        json,
+                        Duration.ofSeconds(30),
+                        new SimpleMeterRegistry());
         cache.get(event, live(event));
         var docker = server.getDockerClient();
         docker.pauseContainerCmd(server.getContainerId()).exec();
@@ -130,6 +131,7 @@ class SeatAvailabilityCacheIT {
         int afterwards = reads.get();
         cache.get(event, live(event));
         assertThat(reads).as("saved answers are used again").hasValue(afterwards);
+        impatient.destroy();
     }
 
     SeatAvailabilityCache cache(Duration lifetime) {

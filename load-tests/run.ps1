@@ -1,7 +1,7 @@
 # Load tests in a throwaway Compose project: start, seed, warm up, measure, check, report, remove.
 # Examples: ./load-tests/run.ps1 -Test Smoke      ./load-tests/run.ps1 -Test Steady -Rates 1,1.5,2
 param(
-    [Parameter(Mandatory)][ValidateSet('Smoke', 'Browse', 'Limit', 'Steady', 'Mixed', 'Crash')][string]$Test,
+    [Parameter(Mandatory)][ValidateSet('Smoke', 'Browse', 'Limit', 'Steady', 'Mixed', 'Crash', 'Overload', 'Greedy', 'SameSeats')][string]$Test,
     # Purchases per second (visits per second for Browse), one stage or run each. Defaults depend on the test.
     [ValidateRange(0.1, 2000)][double[]]$Rates,
     [int]$StageSeconds,
@@ -9,6 +9,10 @@ param(
     [int]$Rounds,
     # Mixed only: browsing visits per second alongside the purchases.
     [double]$BrowseRate = 50,
+    # Greedy only: holds per second that one account asks for while others buy.
+    [ValidateRange(1, 500)][int]$GreedyRate = 50,
+    # Limits on new holds, at Compose's default values. Off unless asked for, so older results stay comparable.
+    [switch]$RateLimit,
     [int]$SeatsPerEvent = 200,
     # 0 means enough events for every planned purchase.
     [int]$Events = 0,
@@ -55,6 +59,7 @@ foreach ($line in Get-Content .env.example) { if ($line -match '^([A-Z_]+)=(.*)$
 foreach ($name in $ports.Keys) { $settings[$name] = "$($ports[$name])" }
 $settings.PAYMENT_WORKERS = "$Workers"
 $settings.BOOKING_COPIES = "$Copies"
+$settings.RATE_LIMIT_ENABLED = "$RateLimit".ToLower()
 $settings.K6_NO_USAGE_REPORT = 'true'
 $settings.SIMULATOR_RESPONSE_DELAY_MS = "$ProviderDelayMs"
 $saved = @{}
@@ -100,6 +105,11 @@ $defaults = @{
     Mixed  = @{ Rates = @(1.2); Stage = 240; Warmup = 45; Rounds = 1 }
     # Kills one copy of Booking 30 s into the stage and starts it again 60 s later.
     Crash  = @{ Rates = @(4); Stage = 180; Warmup = 45; Rounds = 1 }
+    # A normal minute, a rush twice as long, then normal again to see how fast it recovers.
+    Overload  = @{ Rates = @(8, 30, 8); Stage = 60; Warmup = 45; Rounds = 1 }
+    Greedy    = @{ Rates = @(4); Stage = 90; Warmup = 45; Rounds = 1 }
+    # After a warm-up at this rate, every account asks for the same two seats at once.
+    SameSeats = @{ Rates = @(4); Stage = 10; Warmup = 45; Rounds = 1 }
 }[$Test]
 if (-not $Rates) { $Rates = $defaults.Rates }
 if (-not $StageSeconds) { $StageSeconds = $defaults.Stage }
@@ -108,8 +118,13 @@ if (-not $Rounds) { $Rounds = $defaults.Rounds }
 $script = $Test -eq 'Browse' ? 'browse' : 'purchase'
 $runs = @()
 if ($Test -eq 'Crash' -and $Copies -lt 2) { throw 'The crash test needs at least two copies' }
+if ($Test -eq 'Overload' -and $Rates.Count -ne 3) { throw 'The overload test needs three rates: before, rush, after' }
 foreach ($round in 1..$Rounds) {
-    if ($Test -in 'Steady', 'Mixed', 'Crash') {
+    if ($Test -eq 'Overload') {
+        $runs += , @{ Name = "round$round"; Stages = @("warmup:$($Rates[0]):$WarmupSeconds", "before:$($Rates[0]):$StageSeconds", "rush:$($Rates[1]):$(2 * $StageSeconds)", "after:$($Rates[2]):$(2 * $StageSeconds)") }
+    } elseif ($Test -eq 'SameSeats') {
+        $runs += , @{ Name = "round$round"; Stages = @("warmup:$($Rates[0]):$WarmupSeconds", "together:$($Accounts / $StageSeconds):$StageSeconds") }
+    } elseif ($Test -in 'Steady', 'Mixed', 'Crash', 'Greedy') {
         # One rate per run; rounds repeat the whole set, so a slow drift cannot favour one rate.
         foreach ($rate in $Rates) { $runs += , @{ Name = "rate$rate-round$round"; Stages = @("warmup:${rate}:$WarmupSeconds", "steady:${rate}:$StageSeconds") } }
     } else {
@@ -123,12 +138,14 @@ foreach ($run in $runs) {
     if ($script -eq 'purchase') { foreach ($stage in $run.Stages) { $p = $stage -split ':'; $planned += [math]::Ceiling([double]$p[1] * [int]$p[2]) + 2 } }
 }
 if (-not $Events) { $Events = [math]::Max(50, [math]::Ceiling($planned * 2 * 1.1 / $SeatsPerEvent)) }
+# The greedy customer's seats, or the seats everyone wants, are in the last event, where nobody else buys.
+$buyerEvents = $Test -in 'Greedy', 'SameSeats' ? $Events - 1 : $Events
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $out = New-Item -ItemType Directory -Force ".cache/load-tests/$stamp-$($Test.ToLower())"
 $reports = @()
 try {
-    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Copies copies of Booking, $Workers payment workers, provider delay $ProviderDelayMs ms)..."
+    Write-Output "[$(Get-Date -Format 'HH:mm:ss')] Starting $ProjectName ($Events events of $SeatsPerEvent seats, $planned purchases planned, $Copies copies of Booking, rate limits $($RateLimit ? 'on' : 'off'), $Workers payment workers, provider delay $ProviderDelayMs ms)..."
     Invoke-Compose --progress quiet --profile app up --build --detach --wait --wait-timeout 300 $($databases.Values) kafka redis simulator app gateway inventory payment reporting prometheus
     $containers = @{}
     foreach ($service in $databases.Keys) { $containers[$service] = docker @compose ps -q $databases[$service] }
@@ -181,9 +198,10 @@ try {
             }
         }
         $results = $K6 -eq 'Host' ? $folder.FullName.Replace('\', '/') : "/results/$($out.Name)/$($run.Name)"
-        $k6Args = @('-e', "SCRIPT=$script", '-e', "STAGES=$($run.Stages -join ',')", '-e', "EVENTS=$Events",
+        $k6Args = @('-e', "SCRIPT=$script", '-e', "STAGES=$($run.Stages -join ',')", '-e', "EVENTS=$buyerEvents",
             '-e', "SEATS=$SeatsPerEvent", '-e', "ACCOUNTS=$Accounts", '-e', "FIRST_PURCHASE=$($run.First)", '-e', "MAX_VUS=$MaxCustomers",
             '-e', "RESULTS=$results")
+        if ($Test -eq 'Greedy') { $k6Args += '-e', "GREEDY_RATE=$GreedyRate" }
         if ($Test -eq 'Mixed') { $k6Args += '-e', "BROWSE_STAGES=$(($run.Stages | ForEach-Object { $p = $_ -split ':'; "$($p[0]):${BrowseRate}:$($p[2])" }) -join ',')" }
         if ($K6 -eq 'Host') {
             & $k6Program run --quiet --log-format raw @k6Args -e "BASE_URL=http://127.0.0.1:$($ports.APP_PORT)" `
@@ -227,10 +245,12 @@ try {
         if ($oversold) { $problems.Add("$oversold seats sold twice") }
         if ($doubleCharge -or $doubleRefund -or $captured -ne $charged) { $problems.Add("payments do not match: $doubleCharge double charges, $doubleRefund double refunds, $captured captured, $charged charged by the provider") }
         $quarantined = ('booking', 'inventory', 'payment', 'reporting' | ForEach-Object { [int](Invoke-Sql $_ 'SELECT count(*) FROM messaging.quarantine WHERE resolved_at IS NULL') } | Measure-Object -Sum).Sum
+        docker @compose logs --no-color app 2>&1 | Select-String 'OptionalRedis' | Set-Content "$folder/redis-problems.log"
         if ($quarantined) { $problems.Add("$quarantined messages in quarantine") }
 
         # --- Numbers ---
         $stages = @()
+        $greedy = [ordered]@{}
         if ($script -eq 'purchase' -and (Test-Path "$folder/purchases.jsonl")) {
             Invoke-Sql booking -Database loadreport @'
 DROP TABLE IF EXISTS stage, purchase, message, receipt, payment, provider_call;
@@ -251,6 +271,11 @@ CREATE TABLE provider_call(id uuid, called_at timestamptz);
             Copy-Rows simulator "SELECT id, created_at FROM simulator.payment WHERE created_at >= '$since'" provider_call
             $stages = @((Invoke-Sql booking -Database loadreport (Get-Content load-tests/report.sql -Raw)) -join "`n" | ConvertFrom-Json -AsHashtable)
             $noSeats = @(Get-Content "$folder/purchases.jsonl" | Select-String -SimpleMatch 'NO_SEATS_LEFT').Count
+            if ($Test -eq 'SameSeats') {
+                $winners = [int](Invoke-Sql inventory "SELECT count(DISTINCT booking_id) FROM inventory.purchase_seat WHERE occurrence_id = '10000000-0000-0000-0000-$('{0:d12}' -f $Events)'")
+                if ($winners -ne 1) { $problems.Add("$winners customers got the seats that everyone wanted, not one") }
+            }
+            Get-Content "$folder/purchases.jsonl" | ConvertFrom-Json | Where-Object stage -eq 'greedy' | Group-Object outcome | ForEach-Object { $greedy[$_.Name] = $_.Count }
             if ($noSeats) { $problems.Add("seats ran out for $noSeats customers") }
         }
         $cores = [int](docker info --format '{{.NCPU}}')
@@ -290,11 +315,14 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
             }
         }
         # How availability was answered since the stack started: from Redis, by one live read, or by sharing another's live read.
+        if ($RateLimit) { Start-Sleep 16 } # Prometheus reads the counters every 15 s, and a short test may have just ended.
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
         $cache = [ordered]@{}
         foreach ($kind in 'hit', 'miss', 'shared') { $cache[$kind] = (Get-Metric "sum by (service) (max_over_time(booking_availability_reads_total{result='$kind'}[1h]))" $now).booking }
-        $report = [ordered]@{ test = $Test; run = $run.Name; copies = $Copies; workers = $Workers; copy_killed_at_ms = $killedAt; provider_delay_ms = $ProviderDelayMs; k6 = $K6; host_memory_free_min_mb = $hostFree; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
-            swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse; availability_reads = $cache }
+        $limits = [ordered]@{}
+        foreach ($kind in 'allowed', 'customer_limit', 'overall_limit', 'unchecked') { $limits[$kind] = (Get-Metric "sum by (service) (max_over_time(booking_rate_limit_requests_total{action='hold',result='$kind'}[1h]))" $now).booking }
+        $report = [ordered]@{ test = $Test; rate_limits = [bool]$RateLimit; run = $run.Name; copies = $Copies; workers = $Workers; copy_killed_at_ms = $killedAt; provider_delay_ms = $ProviderDelayMs; k6 = $K6; host_memory_free_min_mb = $hostFree; valid = $problems.Count -eq 0; problems = @($problems); drain_seconds = $drainSeconds
+            swapped_pages = $swapped; dropped_iterations = $dropped; stages = $stages; relay_sql = $sql; browse = $browse; availability_reads = $cache; holds_checked = $limits; greedy_customer = $greedy }
         $report | ConvertTo-Json -Depth 8 | Set-Content "$folder/report.json"
         $reports += $report
         Write-Output ($report.valid ? "  VALID, drained in $drainSeconds s" : "  INVALID: $($problems -join '; ')")
@@ -302,6 +330,10 @@ SELECT (SELECT round((sum(total_exec_time) / sum(calls))::numeric, 2) FROM pg_st
             Write-Output ('  {0,-7} offered {1,5}/s  accepted {2,5}/s  completed {3,5}/s  p50 {4} ms  p95 {5} ms  waiting in Booking outbox {6} -> {7}, for a payment {8} -> {9}' -f $stage.stage, $stage.customers.offered_per_second,
                 $stage.customers.accepted_per_second, $stage.completed_per_second, $stage.customers.confirm_ms_p50, $stage.customers.confirm_ms_p95, $stage.outbox.booking.waiting_at_start, $stage.outbox.booking.waiting_at_end,
                 $stage.payment_queue.waiting_at_start, $stage.payment_queue.waiting_at_end)
+        }
+        if ($Test -in 'Overload', 'Greedy', 'SameSeats') {
+            foreach ($stage in $stages) { Write-Output "  $($stage.stage): refused $($stage.customers.refused_per_second)/s, p95 $($stage.customers.refuse_ms_p95) ms; outcomes: $(($stage.outcomes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')" }
+            if ($greedy.Count) { Write-Output "  greedy customer: $(($greedy.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')" }
         }
         if ($killedAt) { Write-Output "  one copy killed 60 s long; outcomes: $(($stages | ForEach-Object { ($_.outcomes.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ' }) -join ' | ')" }
         foreach ($page in $browse.Keys) { Write-Output "  $page`: $($browse[$page].count) requests, p50 $($browse[$page].ms_p50) ms, p95 $($browse[$page].ms_p95) ms, failed $($browse[$page].failed)" }

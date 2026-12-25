@@ -53,8 +53,8 @@ services:
       timeout: 3s
       retries: 10
     mem_limit: 64m
-  # Short-lived cache of seat availability, shared by the copies of Booking. Nothing depends on it: when it is down,
-  # Booking reads Inventory directly. Keeps nothing on disk and is reachable only on this network.
+  # Seat availability cache and rate-limit counts, shared by the copies of Booking. Nothing depends on it: when it is
+  # down, Booking reads Inventory directly and refuses nobody. Keeps nothing on disk; reachable only on this network.
   redis:
     profiles: [app]
     image: ticket-booking-redis:8.12.2-local
@@ -99,6 +99,10 @@ services:
       MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE: ${MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE:-PT15M}
       CATALOG_OPERATOR_TOKEN: ${CATALOG_OPERATOR_TOKEN:?Set CATALOG_OPERATOR_TOKEN}
       AVAILABILITY_CACHE_ENABLED: ${AVAILABILITY_CACHE_ENABLED:-true}
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+      RATE_LIMIT_HOLDS_PER_CUSTOMER: ${RATE_LIMIT_HOLDS_PER_CUSTOMER:-10}
+      RATE_LIMIT_HOLDS_OVERALL: ${RATE_LIMIT_HOLDS_OVERALL:-10}
+      RATE_LIMIT_LOGINS: ${RATE_LIMIT_LOGINS:-10}
       REDIS_HOST: redis
     depends_on:
       postgres:
