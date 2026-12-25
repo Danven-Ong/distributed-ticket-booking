@@ -2,7 +2,7 @@ package com.danven.payment;
 
 import static org.assertj.core.api.Assertions.*;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.danven.payment.integrations.provider.ProviderClient;
 
 import com.sun.net.httpserver.HttpExchange;

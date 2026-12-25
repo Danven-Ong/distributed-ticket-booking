@@ -2,8 +2,8 @@ package com.danven.reporting.messaging;
 
 import static org.assertj.core.api.Assertions.*;
 
-import com.danven.messaging.ConsumerPositionGuard;
-import com.danven.messaging.MessagingAutoConfiguration;
+import com.danven.messaging.config.MessagingAutoConfiguration;
+import com.danven.messaging.consumer.ConsumerPositionGuard;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;

@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.telemetry;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;

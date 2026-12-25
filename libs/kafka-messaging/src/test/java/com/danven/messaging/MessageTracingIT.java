@@ -3,6 +3,9 @@ package com.danven.messaging;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import com.danven.messaging.telemetry.MessageTracing;
+import com.danven.messaging.telemetry.MicrometerMessageTracing;
+import com.danven.messaging.telemetry.RedactingSpanFilter;
 import io.micrometer.tracing.otel.bridge.*;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.SpanKind;

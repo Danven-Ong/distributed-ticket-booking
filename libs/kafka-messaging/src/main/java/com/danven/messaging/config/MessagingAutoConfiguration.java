@@ -1,5 +1,25 @@
-package com.danven.messaging;
+package com.danven.messaging.config;
 
+import com.danven.messaging.LostSequenceService;
+import com.danven.messaging.MessagingCleanupService;
+import com.danven.messaging.MessagingCleanupWorker;
+import com.danven.messaging.MessagingDiagnosticsWorker;
+import com.danven.messaging.MessagingMaintenanceRepository;
+import com.danven.messaging.MessagingRepository;
+import com.danven.messaging.OutboxRelayWorker;
+import com.danven.messaging.OutboxService;
+import com.danven.messaging.OutboxStore;
+import com.danven.messaging.ParkedMessageRepository;
+import com.danven.messaging.ParkedMessageWorker;
+import com.danven.messaging.QuarantineReplayHandler;
+import com.danven.messaging.QuarantineReplayService;
+import com.danven.messaging.QuarantineReplayWorker;
+import com.danven.messaging.StreamParkingService;
+import com.danven.messaging.consumer.ConsumerPositionGuard;
+import com.danven.messaging.consumer.ConsumerStartRepository;
+import com.danven.messaging.consumer.KafkaRetryErrorHandler;
+import com.danven.messaging.consumer.MessagingListenerHealthIndicator;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.zaxxer.hikari.HikariDataSource;
 
 import org.apache.kafka.common.serialization.*;

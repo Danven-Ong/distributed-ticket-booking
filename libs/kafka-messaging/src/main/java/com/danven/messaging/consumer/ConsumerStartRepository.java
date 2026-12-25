@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.consumer;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 

@@ -148,20 +148,20 @@ class TracingCoverageIT {
                 .doesNotContain("00000000-0000-0000-0000-000000000001");
     }
 
-    @Autowired com.danven.messaging.MessageTracing messageTracing;
+    @Autowired com.danven.messaging.telemetry.MessageTracing messageTracing;
     @Autowired io.micrometer.tracing.Tracer micrometerTracer;
     @Autowired org.springframework.context.ApplicationContext context;
 
     @Test
     void serviceWiringGivesRealMessageTracing() {
         System.out.println("SPAN messageTracing=" + messageTracing.getClass().getName());
-        assertThat(messageTracing).isInstanceOf(com.danven.messaging.MicrometerMessageTracing.class);
+        assertThat(messageTracing).isInstanceOf(com.danven.messaging.telemetry.MicrometerMessageTracing.class);
         assertThat(context.getBeanNamesForType(io.opentelemetry.sdk.trace.export.SpanExporter.class))
                 .as("default settings: no OTLP exporter, only the test's in-memory one")
                 .containsExactly("inMemorySpanExporter");
         var span = micrometerTracer.nextSpan().name("wiring").start();
         try (var scope = micrometerTracer.withSpan(span)) {
-            assertThat(messageTracing.currentTraceparent()).matches(com.danven.messaging.MessageTracing.TRACEPARENT);
+            assertThat(messageTracing.currentTraceparent()).matches(com.danven.messaging.telemetry.MessageTracing.TRACEPARENT);
         } finally {
             span.end();
         }

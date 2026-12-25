@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.telemetry;
 
 import io.micrometer.tracing.exporter.FinishedSpan;
 import io.micrometer.tracing.exporter.SpanFilter;

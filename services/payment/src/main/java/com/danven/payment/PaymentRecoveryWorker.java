@@ -1,6 +1,6 @@
 package com.danven.payment;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.danven.payment.integrations.provider.ProviderClient;
 
 import org.slf4j.*;

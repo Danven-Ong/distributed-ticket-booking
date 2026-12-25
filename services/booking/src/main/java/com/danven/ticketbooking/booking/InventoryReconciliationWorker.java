@@ -1,6 +1,6 @@
 package com.danven.ticketbooking.booking;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 
 import org.slf4j.*;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;

@@ -5,7 +5,7 @@ import static com.danven.ticketbooking.messaging.MessageContracts.*;
 import static org.assertj.core.api.Assertions.*;
 
 import com.danven.messaging.MessagingRepository;
-import com.danven.messaging.MessagingStoreAutoConfiguration;
+import com.danven.messaging.config.MessagingStoreAutoConfiguration;
 import com.danven.ticketbooking.messaging.*;
 
 import org.apache.kafka.clients.admin.*;
@@ -126,7 +126,7 @@ class SpringKafkaTransportIT {
                         });
         context.register(
                 MessagingStoreAutoConfiguration.class,
-                com.danven.messaging.MessagingAutoConfiguration.class,
+                com.danven.messaging.config.MessagingAutoConfiguration.class,
                 MessagingService.class,
                 KafkaMessageListener.class);
         context.refresh();

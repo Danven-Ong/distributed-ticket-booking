@@ -3,7 +3,7 @@ package com.danven.payment;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.danven.payment.integrations.provider.ProviderClient;
 
 import org.junit.jupiter.api.Test;

@@ -2,6 +2,7 @@ package com.danven.messaging;
 
 import static org.assertj.core.api.Assertions.*;
 
+import com.danven.messaging.telemetry.MessageTracing;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;

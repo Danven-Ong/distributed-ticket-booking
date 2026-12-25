@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.telemetry;
 
 import io.micrometer.observation.ObservationPredicate;
 import io.micrometer.tracing.Tracer;

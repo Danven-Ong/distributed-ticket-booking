@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.telemetry;
 
 import java.util.LinkedHashMap;
 import java.util.Map;

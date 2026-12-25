@@ -1,6 +1,6 @@
 package com.danven.ticketbooking.booking;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.danven.ticketbooking.auth.AuthenticatedAccount;
 
 import jakarta.validation.Valid;

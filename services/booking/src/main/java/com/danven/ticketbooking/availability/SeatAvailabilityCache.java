@@ -1,4 +1,4 @@
-package com.danven.ticketbooking.booking;
+package com.danven.ticketbooking.availability;
 
 import com.danven.ticketbooking.platform.redis.OptionalRedis;
 

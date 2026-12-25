@@ -696,7 +696,7 @@ own wiring; each check was also run with its rule removed, to confirm it fails.
 | --- | --- |
 | [`MessageTracingIT`](../libs/kafka-messaging/src/test/java/com/danven/messaging/MessageTracingIT.java) | Outbox, quarantine and parked rows store the writer's context; the relay's header is its publish span, linked to the staging span; consumer, replay and drain traces link back; missing or malformed headers still process; idle worker runs record nothing; failures keep their type but lose their message; envelope IDs land on the consumer span |
 | [`TracingCoverageIT`](../services/booking/src/test/java/com/danven/ticketbooking/TracingCoverageIT.java) (Booking) | One server span per request with its SQL inside; one client span per instrumented HTTP call, context propagated; no Spring Security or idle-poll spans; no raw URLs; a worker run holds the SQL after it begins; no exporter unless configured |
-| [`TelemetryFiltersTest`](../libs/kafka-messaging/src/test/java/com/danven/messaging/TelemetryFiltersTest.java) | The noise filter's rules, including SQL under a dropped scheduler tick; the privacy filter removes messages, URLs, bound values and error descriptions and keeps the error type |
+| [`TelemetryFiltersTest`](../libs/kafka-messaging/src/test/java/com/danven/messaging/telemetry/TelemetryFiltersTest.java) | The noise filter's rules, including SQL under a dropped scheduler tick; the privacy filter removes messages, URLs, bound values and error descriptions and keeps the error type |
 | `InventoryServiceClientTest`, `ProviderClientTest` | Closing an instrumented HTTP client closes the real JDK client underneath |
 
 Because of the 28-second hold limit, outages longer than that reject the holds requested

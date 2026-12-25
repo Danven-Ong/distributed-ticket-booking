@@ -1,6 +1,6 @@
 package com.danven.reporting;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.danven.reporting.messaging.ReportingFactContracts;
 
 import org.apache.kafka.clients.admin.Admin;

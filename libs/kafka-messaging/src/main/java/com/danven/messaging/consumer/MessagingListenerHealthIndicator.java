@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.consumer;
 
 import org.springframework.boot.health.contributor.AbstractHealthIndicator;
 import org.springframework.boot.health.contributor.Health;

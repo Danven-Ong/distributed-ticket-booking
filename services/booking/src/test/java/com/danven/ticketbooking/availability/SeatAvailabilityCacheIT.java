@@ -1,4 +1,4 @@
-package com.danven.ticketbooking.booking;
+package com.danven.ticketbooking.availability;
 
 import static org.assertj.core.api.Assertions.*;
 
