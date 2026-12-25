@@ -25,7 +25,15 @@ foreach ($service in $images.Keys) {
     # A commit's image never changes, so rerunning the job keeps what the first run published.
     if (Test-Published $image) { Write-Output "Already published: $image"; continue }
     docker tag "$ComposeProject-${service}:latest" $image
-    docker push --quiet $image
+    # GHCR can refuse the first upload to a new package and accept the next one.
+    for ($try = 1; ; $try++) {
+        try { docker push --quiet $image; break }
+        catch {
+            if ($try -eq 3) { throw }
+            Write-Output "Upload failed (try $try of 3), trying again in 10 seconds: $image"
+            Start-Sleep -Seconds 10
+        }
+    }
 }
 
 $newest = (git ls-remote origin refs/heads/main) -split '\s' | Select-Object -First 1

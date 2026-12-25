@@ -1,5 +1,6 @@
 package com.danven.messaging;
 
+import com.danven.messaging.telemetry.MessageTracing;
 import org.slf4j.*;
 import org.springframework.transaction.support.TransactionTemplate;
 

@@ -1,4 +1,4 @@
-package com.danven.messaging;
+package com.danven.messaging.telemetry;
 
 import io.micrometer.tracing.Link;
 import io.micrometer.tracing.Span;

@@ -1,5 +1,25 @@
-package com.danven.messaging;
+package com.danven.messaging.config;
 
+import com.danven.messaging.LostSequenceService;
+import com.danven.messaging.MessagingCleanupService;
+import com.danven.messaging.MessagingCleanupWorker;
+import com.danven.messaging.MessagingDiagnosticsWorker;
+import com.danven.messaging.MessagingMaintenanceRepository;
+import com.danven.messaging.MessagingRepository;
+import com.danven.messaging.OutboxRelayWorker;
+import com.danven.messaging.OutboxService;
+import com.danven.messaging.OutboxStore;
+import com.danven.messaging.ParkedMessageRepository;
+import com.danven.messaging.ParkedMessageWorker;
+import com.danven.messaging.QuarantineReplayHandler;
+import com.danven.messaging.QuarantineReplayService;
+import com.danven.messaging.QuarantineReplayWorker;
+import com.danven.messaging.StreamParkingService;
+import com.danven.messaging.consumer.ConsumerPositionGuard;
+import com.danven.messaging.consumer.ConsumerStartRepository;
+import com.danven.messaging.consumer.KafkaRetryErrorHandler;
+import com.danven.messaging.consumer.MessagingListenerHealthIndicator;
+import com.danven.messaging.telemetry.MessageTracing;
 import com.zaxxer.hikari.HikariDataSource;
 
 import org.apache.kafka.common.serialization.*;
@@ -30,10 +50,10 @@ import java.util.*;
 import javax.sql.DataSource;
 
 /**
- * Shared byte transport for every service that sets {@code messaging.enabled=true}. Database transactions, not Kafka
- * transactions, protect business effects. Each service supplies its own {@link OutboxStore}, listeners, credentials,
- * group and topics through {@code messaging.*} properties. Ordered before Spring Boot's scheduling and Kafka
- * auto-configuration so these beans are the ones used.
+ * Kafka setup for every service with {@code messaging.enabled=true}. Each service supplies its own {@link OutboxStore},
+ * listeners and {@code messaging.*} settings. Database transactions, not Kafka transactions, protect business data.
+ *
+ * <p>Runs before Spring Boot's own scheduling and Kafka setup so these beans are the ones used.
  */
 @AutoConfiguration(
         beforeName = {

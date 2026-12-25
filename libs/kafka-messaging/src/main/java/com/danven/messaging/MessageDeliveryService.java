@@ -1,5 +1,6 @@
 package com.danven.messaging;
 
+import com.danven.messaging.telemetry.MessageTracing;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;

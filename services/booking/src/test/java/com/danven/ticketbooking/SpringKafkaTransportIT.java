@@ -5,7 +5,7 @@ import static com.danven.ticketbooking.messaging.MessageContracts.*;
 import static org.assertj.core.api.Assertions.*;
 
 import com.danven.messaging.MessagingRepository;
-import com.danven.messaging.MessagingStoreAutoConfiguration;
+import com.danven.messaging.config.MessagingStoreAutoConfiguration;
 import com.danven.ticketbooking.messaging.*;
 
 import org.apache.kafka.clients.admin.*;
@@ -126,7 +126,7 @@ class SpringKafkaTransportIT {
                         });
         context.register(
                 MessagingStoreAutoConfiguration.class,
-                com.danven.messaging.MessagingAutoConfiguration.class,
+                com.danven.messaging.config.MessagingAutoConfiguration.class,
                 MessagingService.class,
                 KafkaMessageListener.class);
         context.refresh();
@@ -334,9 +334,8 @@ class SpringKafkaTransportIT {
     }
 
     /**
-     * Per-stream parking (M4.4 stage 4): a quarantined original no longer holds its partition. Once the gap outlives its
-     * grace, the successors park and the unrelated record behind them applies; replaying the original then drains the
-     * parked successors in sequence order, and nothing is skipped.
+     * Messages behind a quarantined one park after a grace period, so unrelated records still apply. Replaying the
+     * original then applies the parked ones in order.
      */
     @Test
     void parkedStreamLetsUnrelatedTrafficPassAndReplayDrainsItInOrder() throws Exception {

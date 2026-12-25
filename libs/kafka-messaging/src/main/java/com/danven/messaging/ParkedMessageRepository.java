@@ -1,5 +1,6 @@
 package com.danven.messaging;
 
+import com.danven.messaging.telemetry.MessageTracing;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Duration;

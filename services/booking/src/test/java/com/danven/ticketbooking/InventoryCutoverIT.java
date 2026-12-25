@@ -130,7 +130,7 @@ class InventoryCutoverIT {
             run(
                     true,
                     "node",
-                    ServiceProcesses.repositoryRoot().resolve("scripts/m4-cutover/prepare-inventory.cjs").toString(),
+                    ServiceProcesses.repositoryRoot().resolve("scripts/cutover/prepare-inventory.cjs").toString(),
                     files.toString(),
                     plan.toString());
             // Canonicalization must match the application's actual Jackson wire records, including integer money.
@@ -243,7 +243,7 @@ class InventoryCutoverIT {
         run(
                 false,
                 "node",
-                ServiceProcesses.repositoryRoot().resolve("scripts/m4-cutover/prepare-inventory.cjs").toString(),
+                ServiceProcesses.repositoryRoot().resolve("scripts/cutover/prepare-inventory.cjs").toString(),
                 files.toString(),
                 files.resolve("plan.json").toString());
         assertThat(files.resolve("plan.json")).doesNotExist();
@@ -297,7 +297,7 @@ class InventoryCutoverIT {
         run(
                 true,
                 "node",
-                ServiceProcesses.repositoryRoot().resolve("scripts/m4-cutover/prepare-inventory.cjs").toString(),
+                ServiceProcesses.repositoryRoot().resolve("scripts/cutover/prepare-inventory.cjs").toString(),
                 files.toString(),
                 plan.toString());
         var snapshot = json.readTree(Files.readString(plan)).path("catalogs").get(0).path("snapshot").asText();
@@ -385,7 +385,7 @@ class InventoryCutoverIT {
                 "pwsh",
                 "-NoProfile",
                 "-File",
-                ServiceProcesses.repositoryRoot().resolve("scripts/m4-cutover/inventory-cutover.ps1").toString(),
+                ServiceProcesses.repositoryRoot().resolve("scripts/cutover/inventory-cutover.ps1").toString(),
                 "-Mode",
                 mode,
                 "-InventoryContainer",

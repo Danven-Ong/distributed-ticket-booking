@@ -1,5 +1,7 @@
 package com.danven.messaging;
 
+import com.danven.messaging.config.MessagingAutoConfiguration;
+import com.danven.messaging.telemetry.MessageTracing;
 import jakarta.annotation.PreDestroy;
 
 import org.apache.kafka.clients.producer.ProducerRecord;

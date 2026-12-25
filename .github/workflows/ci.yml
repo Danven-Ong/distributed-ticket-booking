@@ -111,7 +111,7 @@ jobs:
       - name: Activate fresh Inventory allocator
         shell: pwsh
         run: |
-          ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer (docker compose ps -q postgres) -InventoryContainer (docker compose ps -q inventory-db)
+          ./scripts/cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer (docker compose ps -q postgres) -InventoryContainer (docker compose ps -q inventory-db)
       - name: Catalog publication container smoke
         shell: pwsh
         run: ./.github/scripts/catalog-smoke.ps1

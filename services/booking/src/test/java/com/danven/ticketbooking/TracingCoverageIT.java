@@ -26,10 +26,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
- * Span coverage on Booking's real paths (from the M5.1 spike): one SERVER span per request, JDBC spans inside it, one
- * CLIENT span per instrumented JDK client call with context propagated, and the real {@code MessageTracing} wired in.
- * Idle scheduler ticks, Spring Security internals and SQL outside any work leave no spans; a worker pass that finds
- * work is one root span holding its SQL and publish spans.
+ * Spans on Booking's real paths: one per request with its SQL inside, one per outgoing HTTP call, and one per worker
+ * pass that finds work. Idle polls and Spring Security internals leave none.
  */
 @ActiveProfiles("demo")
 @Import({TestcontainersConfiguration.class, TracingCoverageIT.Exporter.class})
@@ -148,20 +146,20 @@ class TracingCoverageIT {
                 .doesNotContain("00000000-0000-0000-0000-000000000001");
     }
 
-    @Autowired com.danven.messaging.MessageTracing messageTracing;
+    @Autowired com.danven.messaging.telemetry.MessageTracing messageTracing;
     @Autowired io.micrometer.tracing.Tracer micrometerTracer;
     @Autowired org.springframework.context.ApplicationContext context;
 
     @Test
     void serviceWiringGivesRealMessageTracing() {
         System.out.println("SPAN messageTracing=" + messageTracing.getClass().getName());
-        assertThat(messageTracing).isInstanceOf(com.danven.messaging.MicrometerMessageTracing.class);
+        assertThat(messageTracing).isInstanceOf(com.danven.messaging.telemetry.MicrometerMessageTracing.class);
         assertThat(context.getBeanNamesForType(io.opentelemetry.sdk.trace.export.SpanExporter.class))
                 .as("default settings: no OTLP exporter, only the test's in-memory one")
                 .containsExactly("inMemorySpanExporter");
         var span = micrometerTracer.nextSpan().name("wiring").start();
         try (var scope = micrometerTracer.withSpan(span)) {
-            assertThat(messageTracing.currentTraceparent()).matches(com.danven.messaging.MessageTracing.TRACEPARENT);
+            assertThat(messageTracing.currentTraceparent()).matches(com.danven.messaging.telemetry.MessageTracing.TRACEPARENT);
         } finally {
             span.end();
         }

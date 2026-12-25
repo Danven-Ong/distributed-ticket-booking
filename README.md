@@ -2,9 +2,8 @@
 
 [![CI](https://github.com/Danven-Ong/distributed-ticket-booking/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Danven-Ong/distributed-ticket-booking/actions/workflows/ci.yml)
 
-Assigned-seat ticket booking built as independent Java/Spring Boot services that
-coordinate over Kafka. Seats are never double-booked, a checkout settles correctly
-through crashes, outages and lost messages, and each of those cases is tested.
+A backend for booking assigned seats at events, built as Java microservices. It never sells the
+same seat twice, even when a service crashes mid-purchase.
 
 **Stack:** Java 25, Spring Boot, PostgreSQL, Flyway, Kafka, Redis, Nginx, Docker Compose, OpenTelemetry,
 Grafana, Tempo, Loki, Prometheus, JUnit, Testcontainers, GitHub Actions, Terraform, Azure.
@@ -34,8 +33,7 @@ Each service owns its database. Nothing depends on Reporting.
 
 ![Architecture: services coordinate through Kafka, each with its own database; traces, logs and metrics flow to Grafana](docs/architecture.svg)
 
-For data models, the checkout and cancellation flows, the checkout lifecycle and the
-messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
+Details: [system design](docs/SYSTEM_DESIGN.md).
 
 ## What it does
 
@@ -60,32 +58,33 @@ messaging guarantees, see the [system design](docs/SYSTEM_DESIGN.md).
   everywhere, marked lost by an operator under strict checks.
 - **Saga recovery:** retries keep their original IDs, and silence never triggers a refund.
 
-## Verified failure drills
+## Tested by breaking it
 
-Single Kafka broker on a 16 GB laptop, worst of three runs
-([details](docs/SYSTEM_DESIGN.md#testing)):
-
-| Drill | Result |
+| What was broken | What happened |
 | --- | --- |
-| Crash at each of 8 messaging points | All converged within 2.6 s of restart |
-| Kafka paused 60 s under load | Backlog drained 25.1 s after unpause; admitted checkouts confirmed |
-| Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s, 1.2 s after restart |
-| 120 checkouts in 20 s | All terminal by 55 s (p95 52.8 s) |
-| Kafka deletes unread messages | Partition refused, others flow; settled by resend or acknowledgement |
-| One of two copies of Booking killed for 60 s | One run: all 901 purchases confirmed, no errors; some waited up to 57 s |
-| Reporting rebuilt offline | Totals exact |
+| A service crashed partway through a message, 8 cases | All recovered within 2.6 s of restart |
+| Kafka paused for 60 s during purchases | Caught up in 25.1 s; every accepted checkout was confirmed |
+| Payment, Inventory or Reporting stopped | Recovered 6.6 s, 3.0 s and 1.2 s after restart |
+| One of two copies of Booking killed for 60 s (one run) | All 901 purchases confirmed; some waited up to 57 s |
 
-No run found a duplicate allocation, charge, refund or receipt.
+No run found a duplicate seat, charge or refund. Run on a 16 GB laptop; times are the slowest of
+three runs unless noted.
 
-**Limits:** one Kafka broker under Compose, locally or on a single Azure VM; no Kubernetes
-yet. Payments are simulated. Kafka uses SASL over plaintext on loopback.
+**Limits:** everything runs on one machine with a single Kafka broker, not on Kubernetes. Payments
+are simulated.
+
+Details: [failure tests](docs/SYSTEM_DESIGN.md#testing).
 
 ## Load tested
 
-Load tests found each bottleneck, and the fixes took one laptop from under 2 purchases per second
-to 8, confirmed by repeated runs, and up to 20 in a single run. A better query and a Redis cache
-took browsing from about 100 visits per second to 400. In a rush of 30 buyers per second, rate limits
-keep purchases at 10 per second instead of collapsing to about 3 ([performance](docs/PERFORMANCE.md)).
+Load tests on one laptop found each bottleneck, and the fixes raised the limits:
+
+- **Purchases:** from under 2 per second to 8, confirmed by repeated runs; up to 20 in a single run.
+- **Browsing:** from about 100 visits per second to 400, with a better query and a Redis cache.
+- **Rush of 30 buyers per second:** with rate limits, 10 purchases per second go through. Without them,
+  it collapsed to about 3, in runs that also ran out of memory.
+
+Details: [performance](docs/PERFORMANCE.md).
 
 ## Observability
 
@@ -111,11 +110,11 @@ smoke-tested end to end, traced in Grafana, then destroyed with `terraform destr
 
 ![A checkout trace from the Azure VM: Booking calls Inventory inside one trace](docs/images/azure/03c-booking-calls-inventory.png)
 
-Steps and screenshots: [infra/azure](infra/azure/README.md).
+Details: [Azure deployment](infra/azure/README.md).
 
 ## Quick start
 
-Requires Docker Desktop and PowerShell 7. From the repository root:
+Needs Docker Desktop and PowerShell 7.
 
 ```powershell
 if (-not (Test-Path .env)) { cp .env.example .env }
@@ -123,27 +122,23 @@ docker compose --profile app up --build --detach --wait
 ./scripts/demo.ps1   # publishes a concert, then buys and cancels a ticket
 ```
 
-Demo data: one concert with six seats, users `alice`/`bob`, password `demo-password`.
-Stop with `docker compose --profile app down` (data is kept).
+To call the [API](docs/api.md) yourself, use the demo account `alice` or `bob`, password `demo-password`.
 
-To skip building the Java services, start with the images CI published instead:
+To stop, run `docker compose --profile app down`. Bookings are kept for next time.
+
+**Without building:** use the images CI published from `main`.
 
 ```powershell
 docker compose -f compose.yml -f compose.ghcr.yml --profile app up --detach --wait
 ```
 
-Set `IMAGE_TAG` to run one exact commit (`sha-` and its first seven characters); the default is the newest `main`.
-
-To see traces, logs and metrics, start with the observability profile and open Grafana at
-<http://localhost:3000> (user `admin`, password `GRAFANA_ADMIN_PASSWORD` from `.env`):
+**With traces, logs and metrics:** open Grafana at <http://localhost:3000> as `admin`, with
+`GRAFANA_ADMIN_PASSWORD` from `.env`.
 
 ```powershell
 $env:OTEL_EXPORT_ENABLED = 'true'
 docker compose --profile app --profile observability up --build --detach --wait
 ```
-
-In Explore → Tempo, `{ span.checkout.id = "<id>" }` finds a checkout's request;
-`{ span.aggregate.id = "<id>" }` finds every Kafka hop it caused.
 
 ## Tests
 
@@ -163,7 +158,6 @@ image scans.
 - [System design](docs/SYSTEM_DESIGN.md): ownership, workflows, messaging and recovery.
 - [Performance](docs/PERFORMANCE.md): load tests that found a bottleneck, before and after the fix.
 - [API reference](docs/api.md): endpoints, authentication and errors.
-- [Operations](scripts/README.md): repair, replay, offsets, upgrades and the cutover for
-  data from before Inventory owned allocation.
+- [Operations](scripts/README.md): message repair, offsets, rebuilds and upgrades.
 - [Infrastructure](infra/azure/README.md): Terraform for an Azure VM, deploy, tunnel and
   teardown, with screenshots of a verified run.

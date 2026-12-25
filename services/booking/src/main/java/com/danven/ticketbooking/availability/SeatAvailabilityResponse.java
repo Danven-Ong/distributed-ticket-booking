@@ -1,4 +1,4 @@
-package com.danven.ticketbooking.booking;
+package com.danven.ticketbooking.availability;
 
 import java.time.Instant;
 import java.util.List;

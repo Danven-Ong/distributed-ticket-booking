@@ -27,9 +27,8 @@ server:
     include-message: never
     include-stacktrace: never
 management:
-  # Tracing (M5.1). Spans, propagation and the trace context stored with messages exist whatever the export setting;
-  # spans leave the process over OTLP only when OTEL_EXPORT_ENABLED=true (Compose profile "observability"). The export queue and timeouts
-  # are bounded and drop on overflow, so telemetry never blocks or slows business work. Baggage is not propagated.
+  # Traces are exported only when OTEL_EXPORT_ENABLED=true (Compose profile "observability").
+  # When the export queue is full, traces are dropped, so tracing never slows business work.
   tracing:
     sampling:
       probability: ${TRACING_SAMPLING_PROBABILITY:1.0}

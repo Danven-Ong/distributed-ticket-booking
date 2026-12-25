@@ -1,5 +1,6 @@
 package com.danven.messaging;
 
+import com.danven.messaging.telemetry.MessageTracing;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;

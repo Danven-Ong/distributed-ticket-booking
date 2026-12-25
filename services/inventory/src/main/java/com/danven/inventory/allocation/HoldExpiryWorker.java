@@ -1,6 +1,6 @@
 package com.danven.inventory.allocation;
 
-import com.danven.messaging.MessageTracing;
+import com.danven.messaging.telemetry.MessageTracing;
 
 import org.springframework.scheduling.annotation.*;
 import org.springframework.stereotype.Component;

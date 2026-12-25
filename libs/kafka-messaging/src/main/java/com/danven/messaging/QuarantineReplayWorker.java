@@ -1,5 +1,7 @@
 package com.danven.messaging;
 
+import com.danven.messaging.config.MessagingAutoConfiguration;
+import com.danven.messaging.telemetry.MessageTracing;
 import org.slf4j.*;
 import org.springframework.scheduling.annotation.Scheduled;
 

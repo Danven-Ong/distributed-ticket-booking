@@ -1,5 +1,19 @@
-package com.danven.messaging;
+package com.danven.messaging.config;
 
+import com.danven.messaging.CrashPoints;
+import com.danven.messaging.LostSequenceRepository;
+import com.danven.messaging.LostSequenceService;
+import com.danven.messaging.MessageDeliveryService;
+import com.danven.messaging.MessageReceiptService;
+import com.danven.messaging.MessagingMaintenanceRepository;
+import com.danven.messaging.MessagingRepository;
+import com.danven.messaging.OutboxService;
+import com.danven.messaging.ParkedMessageRepository;
+import com.danven.messaging.QuarantineReplayHandler;
+import com.danven.messaging.StreamParkingService;
+import com.danven.messaging.consumer.ConsumerStartRepository;
+import com.danven.messaging.telemetry.MessageTracing;
+import com.danven.messaging.telemetry.MicrometerMessageTracing;
 import io.micrometer.tracing.Tracer;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -15,9 +29,8 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * Outbox, receipt, parking and maintenance storage over the service's own {@code messaging} schema, and the listeners'
- * delivery decision. Active even with {@code messaging.enabled=false}, so business transactions keep staging messages
- * while Kafka transport is off.
+ * Message storage in the service's own {@code messaging} schema. Active even with {@code messaging.enabled=false}, so
+ * messages are still saved while Kafka is off.
  */
 @AutoConfiguration
 public class MessagingStoreAutoConfiguration {

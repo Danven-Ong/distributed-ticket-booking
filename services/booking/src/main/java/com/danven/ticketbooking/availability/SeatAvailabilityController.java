@@ -1,4 +1,4 @@
-package com.danven.ticketbooking.booking;
+package com.danven.ticketbooking.availability;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;

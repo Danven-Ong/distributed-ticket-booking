@@ -151,7 +151,7 @@ try {
     foreach ($service in $databases.Keys) { $containers[$service] = docker @compose ps -q $databases[$service] }
     $containers.prometheus = docker @compose ps -q prometheus
 
-    ./scripts/m4-cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer $containers.booking -InventoryContainer $containers.inventory | Out-Null
+    ./scripts/cutover/inventory-cutover.ps1 -Mode Activate -Quiesced -BookingContainer $containers.booking -InventoryContainer $containers.inventory | Out-Null
     Invoke-Sql booking (Get-Content load-tests/seed.sql -Raw) -Options '-v', "events=$Events", '-v', "seats=$SeatsPerEvent", '-v', "accounts=$Accounts"
     foreach ($service in 'booking', 'inventory', 'payment') { Invoke-Sql $service 'CREATE EXTENSION pg_stat_statements' }
     Invoke-Sql booking 'CREATE DATABASE loadreport'
