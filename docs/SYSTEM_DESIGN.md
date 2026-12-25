@@ -428,13 +428,13 @@ truncating, so an interrupted rebuild replays harmlessly.
 
 ```mermaid
 flowchart TB
-    T["Change and outbox row<br/>saved in one transaction"] --> K["Relay sends<br/>it to Kafka"] --> C{"Check the<br/>message"}
-    C -->|Next in order| A["Apply once, then<br/>commit the offset"]
+    T["Change and outbox row saved in one transaction"] --> K["Relay sends it to Kafka"] --> C{"Check the message"}
+    C -->|Next in order| A["Apply once, then commit the offset"]
     C -->|Already applied| D["Skip the duplicate"]
-    C -->|Invalid or conflicting| Q["Quarantine, then<br/>replay or resolve"]
-    C -->|Earlier one missing| G["Retry for 30 s,<br/>then park"]
+    C -->|Invalid or conflicting| Q["Quarantine, then replay or resolve"]
+    C -->|Earlier one missing| G["Retry for 30 s, then park"]
     G -->|It arrives| A
-    G -->|It is lost| L["Resend from outbox<br/>or mark as lost"]
+    G -->|It is lost| L["Resend from outbox or mark as lost"]
 ```
 
 **Outbox and receipts.** Each service commits business changes, receipts and outgoing
@@ -496,9 +496,9 @@ recorded on the span instead (`messaging.outbox.wait_ms` and `messaging.kafka.de
 
 ```mermaid
 flowchart LR
-    A["<b>Trace A: Booking</b><br/>Saves the change<br/>and an outbox row"]
-    B["<b>Trace B: relay</b><br/>Publishes to Kafka,<br/>records outbox wait"]
-    C["<b>Trace C: Inventory</b><br/>Applies the message,<br/>records Kafka delay"]
+    A["<b>Trace A: Booking</b><br/>Saves the change and an outbox row"]
+    B["<b>Trace B: relay</b><br/>Publishes to Kafka, records outbox wait"]
+    C["<b>Trace C: Inventory</b><br/>Applies the message, records Kafka delay"]
     A -->|outbox row| B
     B -->|Kafka header| C
     B -.->|links to| A
@@ -517,11 +517,11 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    O["One recorded step,<br/>such as a request<br/>or database query"] --> N
+    O["One recorded step, such as a request or database query"] --> N
     subgraph F["Two filters"]
-        N["<b>1. Noise filter</b><br/>Drops steps that are<br/>not part of real work,<br/>such as idle checks"] --> P["<b>2. Privacy filter</b><br/>Removes error messages,<br/>URLs, SQL values<br/>and user details"]
+        N["<b>1. Noise filter</b><br/>Drops steps that are not part of real work, such as idle checks"] --> P["<b>2. Privacy filter</b><br/>Removes error messages, URLs, SQL values and user details"]
     end
-    P --> E["Sent to<br/>Grafana"]
+    P --> E["Sent to Grafana"]
 ```
 
 **Logs.** In containers each service logs one JSON object per line with its trace ID and the request or
