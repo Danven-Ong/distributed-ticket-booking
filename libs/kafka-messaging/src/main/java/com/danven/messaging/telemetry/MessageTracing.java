@@ -7,21 +7,13 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * Trace context across durable messaging. Every durable messaging row (outbox, quarantine, parked) stores the W3C
- * {@code traceparent} of the span that wrote it; whatever later processes the row starts a new trace <em>linked</em> to
- * that context, never a child of it. A trace therefore stays one bounded unit of work even when the relay sends late or
- * a record is redelivered or replayed; the waiting time is recorded as span attributes instead.
+ * Tracing across stored messages. Each message remembers the trace that created it. Processing it later starts a new
+ * trace <em>linked</em> to the first, not inside it, so traces stay short even when a message is late or replayed.
  *
- * <p>Business identities (message, operation, correlation and causation IDs) are separate and never derived from trace
- * IDs. Implementations must not let tracing failures reach business work.
- *
- * <p>Scheduled workers trace a pass only when it finds work ({@link #workerRun}), so idle polls add no traces.
+ * <p>Message and operation IDs never come from trace IDs. Tracing failures must not reach business work.
  */
 public interface MessageTracing {
-    /**
-     * Kafka header carrying the relay's publish span, which links to the staging span; the only tracing header the
-     * library sends.
-     */
+    /** Kafka header carrying the relay's publish span; the only tracing header the library sends. */
     String HEADER = "traceparent";
 
     Pattern TRACEPARENT = Pattern.compile("00-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}");

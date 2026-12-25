@@ -16,25 +16,19 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Decides where a consumer starts on each assigned partition, because workflow consumers run with
- * {@code auto.offset.reset=none} and never pick a start position by themselves.
+ * Decides where a consumer starts on each partition, so messages are never skipped silently. Kafka does not choose,
+ * because consumers run with {@code auto.offset.reset=none}.
  *
  * <ul>
- *   <li>No committed offset and no start record: a genuinely new group. Commit the log start, then record it.
- *   <li>Committed offset and no start record: a partition consumed before this guard existed. Adopt the offset.
- *   <li>No committed offset but a start record: the group had consumed here and its saved position is gone (offsets
- *       expired or deleted). Refuse.
- *   <li>Committed offset below the log start: Kafka deleted records this group never read. Refuse.
+ *   <li>No saved position and no start record: a new group. Start at the oldest message and record it.
+ *   <li>Saved position but no start record: used before this guard existed. Keep the position.
+ *   <li>Start record but no saved position: the position was lost. Refuse.
+ *   <li>Saved position older than Kafka's oldest message: unread messages were deleted. Refuse.
  * </ul>
  *
- * A refused partition is paused at its saved position (or its recorded start), so nothing on it is fetched and nothing
- * is skipped, while the service's other partitions keep flowing. The refusal is logged at ERROR and reported by
- * {@link MessagingListenerHealthIndicator} until an operator acknowledges the loss with
+ * A refused partition is paused while the others keep going. It is logged and reported by
+ * {@link MessagingListenerHealthIndicator} until an operator accepts the loss with
  * {@code scripts/messaging-offsets.ps1} and the service restarts.
- *
- * <p>Runs ahead of Spring's own assignment handling ({@link #install}): Spring asks the client for every assigned
- * partition's position before it calls container rebalance listeners, and {@code none} refuses that for a partition
- * nobody has positioned yet.
  */
 public class ConsumerPositionGuard {
     private static final Logger log = LoggerFactory.getLogger(ConsumerPositionGuard.class);
@@ -49,7 +43,7 @@ public class ConsumerPositionGuard {
     }
 
     /**
-     * Puts this guard in front of every rebalance listener the container subscribes with.
+     * Puts this guard ahead of Spring's own assignment handling, which fails when a partition has no position yet.
      *
      * @param factory the workflow consumer factory
      */

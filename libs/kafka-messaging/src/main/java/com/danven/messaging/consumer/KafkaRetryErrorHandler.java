@@ -35,9 +35,8 @@ public final class KafkaRetryErrorHandler implements CommonErrorHandler {
     }
 
     /**
-     * A failure outside record processing. With {@code auto.offset.reset=none}, a position that falls below the log
-     * start (records deleted while the partition was blocked) surfaces here: the client refuses to fetch it, so nothing
-     * is skipped. Only the affected partitions are paused and reported; the others keep flowing.
+     * Handles a failure outside record processing, such as a position Kafka has already deleted. Only the affected
+     * partitions are paused and reported; the others keep flowing.
      *
      * @param failure poll or commit failure
      * @param consumer consumer on its owning listener thread

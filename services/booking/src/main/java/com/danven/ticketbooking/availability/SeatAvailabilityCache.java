@@ -14,11 +14,10 @@ import java.util.concurrent.*;
 import java.util.function.Supplier;
 
 /**
- * Keeps each event's seat availability in Redis for a moment, shared by every copy of Booking, so a crowd viewing one
- * event costs Inventory about one read per copy and lifetime. Availability is advisory: only Inventory's hold
- * transaction allocates a seat, so a slightly old answer can never sell one twice.
+ * Keeps each event's seat availability in Redis for a moment, shared by every copy of Booking, so a crowd does not
+ * overload Inventory. An old answer cannot sell a seat twice, because only Inventory reserves seats.
  *
- * <p>Redis is optional at runtime. When it fails or is slow, reads go to Inventory and Redis is left alone for a second.
+ * <p>Redis is optional. When it fails or is slow, reads go to Inventory and Redis is left alone for a second.
  */
 class SeatAvailabilityCache {
     private final StringRedisTemplate redis;

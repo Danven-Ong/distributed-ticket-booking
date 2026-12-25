@@ -29,9 +29,8 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * Outbox, receipt, parking and maintenance storage over the service's own {@code messaging} schema, and the listeners'
- * delivery decision. Active even with {@code messaging.enabled=false}, so business transactions keep staging messages
- * while Kafka transport is off.
+ * Message storage in the service's own {@code messaging} schema. Active even with {@code messaging.enabled=false}, so
+ * messages are still saved while Kafka is off.
  */
 @AutoConfiguration
 public class MessagingStoreAutoConfiguration {

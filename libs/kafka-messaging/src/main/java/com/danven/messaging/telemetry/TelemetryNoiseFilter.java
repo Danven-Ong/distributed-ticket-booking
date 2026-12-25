@@ -8,14 +8,13 @@ import io.micrometer.tracing.Tracer;
 import org.springframework.beans.factory.ObjectProvider;
 
 /**
- * Decides which observations are recorded at all (traces and the timers that come with them):
+ * Drops observations that only add noise:
  *
  * <ul>
- *   <li>{@code tasks.scheduled.*}: every scheduler tick, including empty polls. Workers record their own span only for
- *       a pass that found work ({@link MessageTracing#workerRun}).
- *   <li>{@code spring.security.*}: four internal spans per request that carry nothing the server span does not.
- *   <li>{@code jdbc.*} with no current span or observation: the SQL of an idle poll, which would otherwise be a trace
- *       of its own every few hundred milliseconds. SQL inside a request, a listener or a worker pass is kept.
+ *   <li>{@code tasks.scheduled.*}: every scheduler tick. Workers record their own span when they find work
+ *       ({@link MessageTracing#workerRun}).
+ *   <li>{@code spring.security.*}: internal spans that add nothing to the request's span.
+ *   <li>{@code jdbc.*} outside any request, listener or worker pass: the SQL of an idle poll.
  * </ul>
  */
 final class TelemetryNoiseFilter implements ObservationPredicate {

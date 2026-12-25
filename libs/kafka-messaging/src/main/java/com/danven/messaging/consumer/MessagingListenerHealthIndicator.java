@@ -7,9 +7,8 @@ import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import java.util.TreeMap;
 
 /**
- * DOWN while a partition is refused by {@link ConsumerPositionGuard}, or while a listener that should be running has
- * stopped. Part of the overall {@code /actuator/health}; deliberately not part of readiness, because HTTP work does
- * not depend on the consumers and an unready service would hide the problem behind a restart loop.
+ * DOWN while a partition is refused by {@link ConsumerPositionGuard} or a listener has stopped. Not part of readiness:
+ * HTTP work does not need the consumers, and a restart loop would hide the problem.
  */
 public class MessagingListenerHealthIndicator extends AbstractHealthIndicator {
     private final ConsumerPositionGuard guard;

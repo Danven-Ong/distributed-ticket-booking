@@ -50,10 +50,10 @@ import java.util.*;
 import javax.sql.DataSource;
 
 /**
- * Shared byte transport for every service that sets {@code messaging.enabled=true}. Database transactions, not Kafka
- * transactions, protect business effects. Each service supplies its own {@link OutboxStore}, listeners, credentials,
- * group and topics through {@code messaging.*} properties. Ordered before Spring Boot's scheduling and Kafka
- * auto-configuration so these beans are the ones used.
+ * Kafka setup for every service with {@code messaging.enabled=true}. Each service supplies its own {@link OutboxStore},
+ * listeners and {@code messaging.*} settings. Database transactions, not Kafka transactions, protect business data.
+ *
+ * <p>Runs before Spring Boot's own scheduling and Kafka setup so these beans are the ones used.
  */
 @AutoConfiguration(
         beforeName = {

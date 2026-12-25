@@ -10,11 +10,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/**
- * Telemetry rules shared by every service, in one place: which observations are recorded at all, and what a span may
- * carry when it leaves the process. Lives in the messaging library because it is the one library all four services
- * share.
- */
+/** Telemetry rules shared by every service: what is recorded, and what a span may carry when it leaves the process. */
 @AutoConfiguration
 @ConditionalOnClass(ObservationPredicate.class)
 public class TelemetryAutoConfiguration {

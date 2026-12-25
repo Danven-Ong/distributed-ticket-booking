@@ -15,10 +15,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Removes what telemetry must never carry before a span leaves the process: exception messages and stack traces
- * (driver and provider messages can contain values; only {@code exception.type} is kept), the error status description
- * (the same message), raw URLs and query strings (the route template stays in {@code uri}) and SQL bound values. The
- * Collector applies the same rules again; this is the first of the two layers.
+ * Removes private values before a span leaves the process: exception messages and stack traces, error descriptions, raw
+ * URLs and SQL bound values. The exception type and route template stay. The Collector applies the same rules again.
  */
 public final class RedactingSpanFilter implements SpanFilter {
     /** Attribute keys never exported. */

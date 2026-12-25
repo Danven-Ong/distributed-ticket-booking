@@ -5,8 +5,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.Optional;
 
 /**
- * The service database's memory of where each consumed partition started, in {@code messaging.consumer_start}. Kafka
- * cannot tell a brand-new group from one whose saved position was deleted; this table can.
+ * Where each consumed partition started, in {@code messaging.consumer_start}. Kafka cannot tell a new group from one
+ * whose saved position was deleted; this table can.
  */
 public class ConsumerStartRepository {
     private final JdbcTemplate db;

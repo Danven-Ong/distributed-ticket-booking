@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.*;
 
-/** Occupancy from its owner, Inventory, briefly reused when the cache is on; no Booking allocation table is consulted. */
+/** Reads seat availability from Inventory, briefly reused when the cache is on. */
 @Service
 class SeatAvailabilityService {
     private final InventoryServiceClient inventory;
