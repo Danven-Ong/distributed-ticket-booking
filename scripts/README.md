@@ -24,29 +24,31 @@ The shorter commands below are the end of this line.
 
 ### A quarantined message
 
-1. `-Mode List`, then `-Mode Show -Topic <t> -Partition <n> -Offset <o>` to read the stored
-   body and any stream waiting on it. Fix decoding or handling and deploy the consumer.
-2. `-Mode Replay ... -Confirm` applies the stored bytes through the service's own listener
-   path and resolves the row `REPLAYED`.
-   - It works after Kafka has deleted the original and needs no consumer stop; a blocked
-     or parked successor then drains in order.
-   - An already applied record resolves as a duplicate.
-   - A missing predecessor, still-invalid bytes, or an old sequence whose receipt has
-     expired is refused with the reason, and the row stays unresolved.
-   - It recovers only that message. Replay oldest first. Rows quarantined before keys were stored need
-     `-Key <original key>` (from `Show`).
-3. Otherwise `-Mode Resolve -Resolution REPROCESSED|DISCARDED -Note "..." -Confirm`:
-   - `REPROCESSED`: the record was re-read after a partition reset, which still works while
-     Kafka retains it (and for empty values).
-   - `DISCARDED`: no effect is owed. Discarding never advances a stream, so never discard
-     to clear a gap.
-4. Preserve message and operation IDs. Changed business intent needs a new operation.
+1. **Look at it:** `-Mode List`, then `-Mode Show -Topic <t> -Partition <n> -Offset <o>`. `Show` prints the
+   stored message and any stream waiting on it.
+2. **Fix the cause** and deploy the service.
+3. **Try it again:** `-Mode Replay ... -Confirm`. It replays only that message, so start with the oldest.
+4. **If it cannot be replayed, close it:** `-Mode Resolve -Resolution <r> -Note "..." -Confirm`.
+
+| Resolution | Use when |
+| --- | --- |
+| `REPROCESSED` | The message, including an empty one, was read again after a partition reset. Only possible while Kafka still has it |
+| `DISCARDED` | It no longer needs any effect. Never use it to clear a gap: the stream stays where it is |
+
+Good to know:
+
+- Replay works after Kafka has deleted the original, and the service keeps running. Messages waiting
+  behind it then apply in order.
+- Replaying a message that was already applied is safe: it counts as a duplicate.
+- Replay is refused, with the reason, if an earlier message is missing, the message is still invalid, or
+  it is too old to check for duplicates. It then stays unresolved.
+- Messages saved before keys were stored need `-Key <original key>` (from `Show`).
+- Keep the original message and operation IDs. If the request itself changed, create a new operation.
 
 ### Parked streams
 
-`-Mode Parked` lists streams waiting on a missing predecessor: the
-applied sequence, the sequence it waits for, parked count, oldest age, and where the
-missing sequence is (`Missing`, read from the producer's outbox) with the next step:
+`-Mode Parked` lists streams waiting for a missing message: the last sequence applied, the one it waits
+for, and how many messages are parked and for how long. `Missing` says where that message is:
 
 | Missing | Meaning | Next |
 | --- | --- | --- |
@@ -62,13 +64,10 @@ missing sequence is (`Missing`, read from the producer's outbox) with the next s
 -Mode Resend -Source <s> -Aggregate <id> -Confirm
 ```
 
-- Marks the producer's original outbox rows for the whole gap (the missing sequence up to
-  the lowest parked one) unsent. Its relay sends the same bytes again, with the same
-  message IDs and sequences.
-- The consumer applies them as ordinary late messages and the parked messages drain.
-  Nothing is skipped, and a copy that was already applied is an exact duplicate.
-- Run it after any partition `Reset` (below), or the resent record waits behind the
-  refused position.
+- The producer sends the original messages again, with the same IDs, for the whole gap.
+- The consumer applies them, then the parked messages. Nothing is skipped, and a message that was already
+  applied counts as a duplicate.
+- If the partition also needs a `Reset` (below), do that first, or the resent messages wait behind it.
 
 #### Acknowledge lost (`ABSENT` only)
 
@@ -76,18 +75,19 @@ missing sequence is (`Missing`, read from the producer's outbox) with the next s
 -Mode AcknowledgeLost -Source <s> -Aggregate <id> -Sequence <n> -AcknowledgeLoss -Note "..." -Confirm
 ```
 
-- Files a request that the consumer service decides under the stream lock. It refuses
-  unless all of these hold:
-  - the stream is exactly one short of `<n>`;
-  - a later message is parked and none at `<n>`;
-  - the gap is older than 15 minutes (`MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE`);
-  - no unresolved quarantine row on the topic could be `<n>`.
-- Accepted, the stream moves past `<n>` and the parked messages apply without it; the
-  request row is the audit record. A refusal is printed: fix the cause and run it again.
-- One sequence per request. When Kafka lost several, `Parked` then shows the next one,
-  and you acknowledge it in turn.
-- A copy of `<n>` arriving later is quarantined, never applied. If a later message needed
-  `<n>`'s effect, it fails validation on its turn and moves to quarantine, visibly.
+This skips message `<n>` for good. The service refuses unless all of these hold:
+
+- the stream is waiting for exactly `<n>`;
+- a later message is parked, and `<n>` itself is not;
+- the gap is older than 15 minutes (`MESSAGING_LOST_SEQUENCE_MIN_GAP_AGE`);
+- no unresolved quarantined message on the topic could be `<n>`.
+
+Once accepted, the parked messages apply without it, and the request is kept as the audit record. If it is
+refused, fix the printed reason and run it again.
+
+- Each request covers one message. If several were lost, `Parked` shows the next one.
+- If `<n>` turns up later, it is quarantined, not applied.
+- A later message that needed `<n>` fails validation and is quarantined too.
 
 #### Discard parked
 
@@ -108,34 +108,37 @@ keeps messages, unread ones are deleted. The consumer then refuses the partition
 ./scripts/messaging-offsets.ps1 -ComposeProject <p> -Mode Check [-Group <g>]
 ```
 
-`Check` is read-only: it lists each group's committed offset per partition beside the log
-start. `LOST` means Kafka deleted records the group never read; `MISSING` means the group
-has no saved position there. A service logs `Kafka partition refused` and its
-`messagingListener` health is DOWN while it holds such a partition paused; its other
-partitions keep working.
+`Check` only reads. It compares each group's saved position with the oldest message Kafka still has:
 
-1. Work out what was lost: the range is printed by `Check` and in the refusal log. A lost
-   workflow message leaves a gap in its aggregate's stream; every later message for that
-   aggregate parks. Steps 2–4 get the partition moving; step 5 settles those streams.
-2. Stop the service, so its group has no active members.
-3. Print the reset plan, then add `-Confirm` to move that one partition to the log start.
-   The script reads the committed offset back and fails unless it matches.
+| Result | Meaning |
+| --- | --- |
+| `LOST` | Kafka deleted messages the group never read |
+| `MISSING` | The group has no saved position there |
+
+While a service refuses a partition, it logs `Kafka partition refused` and its `messagingListener` health is
+DOWN. Its other partitions keep working. To repair one:
+
+1. **Work out what was lost:** `Check` and the refusal log both print the range. Later messages for the
+   affected streams will park; step 5 settles them.
+2. **Stop the service**, so its group has no active members.
+3. **Reset the partition** to the oldest message Kafka has. Without `-Confirm` this only prints the plan;
+   with it, the script also checks that the new position was saved.
    ```powershell
    -Mode Reset -Group <g> -Topic <t> -Partition <n> -AcknowledgeLoss -Note "..."
    ```
-4. Start the service. The partition resumes from the log start; its health returns UP.
-5. Run `messaging-quarantine.ps1 -Mode Parked` on the consumer, then per stream `Resend`
-   (the producer still holds the original) or `AcknowledgeLost` (it does not), as described
-   under [message repair](#message-repair). A Booking checkout that ran out of status
-   queries while its result was missing resumes by itself once the answer drains. Settle
-   by hand only what is still in `ACTION_REQUIRED` after that (an inconsistency).
+4. **Start the service.** The partition resumes and its health returns to UP.
+5. **Settle the parked streams:** run `messaging-quarantine.ps1 -Mode Parked` on the consumer, then `Resend`
+   or `AcknowledgeLost` for each stream, as in [message repair](#message-repair).
 
-A group's offsets are kept by the broker for 30 days without a commit. Reset never
-touches another group, and never runs against a group that still has members.
+Good to know:
 
-An Inventory operation that reaches `ACTION_REQUIRED` after 24 status queries resumes
-by setting its outcome to `PENDING`, resetting `query_count` and making `next_query_at`
-due. A missing result never authorizes a replacement operation or a refund.
+- Reset never touches another group, and never runs while the group still has members.
+- Kafka keeps a group's saved position for 30 days without a commit.
+- A Booking checkout that ran out of status queries resumes by itself once the missing result arrives.
+  Settle by hand only what is still in `ACTION_REQUIRED` after that.
+- An Inventory operation in `ACTION_REQUIRED` after 24 status queries resumes once you set its outcome to
+  `PENDING`, reset `query_count` and make `next_query_at` due.
+- A missing result never authorizes a replacement operation or a refund.
 
 ## Reporting rebuild
 
