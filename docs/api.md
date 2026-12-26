@@ -38,11 +38,15 @@ unpublished Catalog and 503 when Inventory is unavailable.
 | DELETE `/holds/{id}` | 202 release operation; Location is its status read |
 | GET `/holds/{id}/release` | Durable release status and reason |
 
-Request 1–6 distinct seats from one published performance. A pending request owns
-no seats. `creationStatus` is PENDING, ACCEPTED, REJECTED or ACTION_REQUIRED, with a
-stable `reason` code. After acceptance, `status` is ACTIVE, EXPIRED, RELEASED,
-CONFIRMED or CANCELLED, and `expiresAt` is set once (at most five minutes). Live
-lifecycle reads return 503 while Inventory is down; pending and rejected reads stay local.
+Request 1–6 different seats from one published performance. A pending request holds no seats yet.
+
+| Field | Values |
+| --- | --- |
+| `creationStatus` | `PENDING`, `ACCEPTED`, `REJECTED` or `ACTION_REQUIRED`, with a stable `reason` code |
+| `status`, once accepted | `ACTIVE`, `EXPIRED`, `RELEASED`, `CONFIRMED` or `CANCELLED` |
+
+`expiresAt` is set once, at most five minutes ahead. While Inventory is down, reading an accepted
+hold returns 503; pending and rejected requests can still be read.
 
 ## Checkouts
 
@@ -129,21 +133,24 @@ are `no-store`. Reporting reads only its own projections and never authorizes wo
 | `/occurrences` | `{generatedAt, freshness, diagnostics, occurrences, unattributed}` |
 | `/occurrences/{id}` | `{generatedAt, freshness, diagnostics, occurrence}`; 404 problem with `freshness` and `diagnostics` when no projected checkout names it |
 
-Each occurrence has `confirmedBookings`, `confirmedSeats`, `cancelledBookings`,
-`refundRequiredCheckouts`, `openCheckouts`, `expiredCheckouts`, `capturedMinor`,
-`refundedMinor` and `netCashFlowMinor` (captured minus refunded: cash flow, not
-revenue). Booking counts come only from checkout facts; cash sums every payment
-attempt. `unattributed` holds payments whose checkout fact has not arrived yet.
+Each occurrence reports:
 
-`freshness.status` is the worst of the `booking` and `payment` sources: `REBUILDING`
-(fresh database or rebuild until both catch up), `STALE` (no recent lag sample, or behind
-for over 30 s) or `FRESH`. Each source reports `lastAppliedAt`, `lastProcessedAt`,
-`lagRecords`, `lagSampledAt`, `caughtUpAt` and `lagSeconds`. FRESH means everything
-published to Kafka has been consumed; it does not see facts still in a producer's outbox,
-and `diagnostics.unresolvedQuarantinedCount` counts facts left out that no operator has
-resolved (`quarantinedCount` also includes resolved ones). FRESH describes the data, not
-the projector: a stopped listener on a quiet system stays FRESH until the next fact
-arrives, then turns STALE.
+- **Bookings:** `confirmedBookings`, `confirmedSeats`, `cancelledBookings`, `openCheckouts`,
+  `expiredCheckouts`, `refundRequiredCheckouts`
+- **Cash:** `capturedMinor`, `refundedMinor`, `netCashFlowMinor` (captured minus refunded)
+
+`unattributed` holds payments whose checkout has not arrived yet.
+
+`freshness.status` shows how current the data is, using the worse of the `booking` and `payment` sources:
+
+| Status | Meaning |
+| --- | --- |
+| `FRESH` | Everything published to Kafka has been processed |
+| `STALE` | Over 30 s behind, or no recent lag reading |
+| `REBUILDING` | New or rebuilt database, still catching up |
+
+`FRESH` does not cover messages not yet sent to Kafka, or bad messages set aside
+(`diagnostics.unresolvedQuarantinedCount`).
 
 ## Provider simulator
 

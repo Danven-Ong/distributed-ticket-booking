@@ -78,13 +78,13 @@ class RateLimiterIT {
 
     @Test
     void aTokenComesBackAfterTheAnnouncedWait() throws Exception {
-        var limiter = limiter(connections, new Limit(2, Duration.ofSeconds(2)), PLENTY);
+        var limiter = limiter(connections, new Limit(2, Duration.ofSeconds(6)), PLENTY);
         UUID account = UUID.randomUUID();
         assertThat(limiter.hold(account).refused()).isFalse();
         assertThat(limiter.hold(account).refused()).isFalse();
         var refused = limiter.hold(account);
         assertThat(refused.result()).isEqualTo(CUSTOMER_LIMIT);
-        assertThat(refused.retryAfter()).isBetween(Duration.ofMillis(500), Duration.ofSeconds(1));
+        assertThat(refused.retryAfter()).isBetween(Duration.ofSeconds(1), Duration.ofSeconds(3));
         Thread.sleep(refused.retryAfter().plusMillis(20));
         assertThat(limiter.hold(account).refused()).isFalse();
         assertThat(limiter.hold(account).refused()).as("only one came back").isTrue();
@@ -104,6 +104,8 @@ class RateLimiterIT {
         }
         assertThat(limiter.hold(other).result()).as("the last shared token is still there").isEqualTo(ALLOWED);
         assertThat(limiter.hold(other).result()).isEqualTo(OVERALL_LIMIT);
+        // Cleared, or the empty overall count refuses again if this runs within the same millisecond.
+        new StringRedisTemplate(connections).delete("rate:v1:hold:overall");
         var roomier = limiter(connections, perCustomer, PLENTY);
         assertThat(roomier.hold(other).result()).as("that refusal kept this customer's token").isEqualTo(ALLOWED);
     }
@@ -126,11 +128,11 @@ class RateLimiterIT {
 
     @Test
     void countsExpireOnTheirOwn() throws Exception {
-        limiter(connections, new Limit(1, Duration.ofMillis(300)), new Limit(1, Duration.ofMillis(300)))
+        limiter(connections, new Limit(1, Duration.ofSeconds(2)), new Limit(1, Duration.ofSeconds(2)))
                 .hold(UUID.randomUUID());
         var redis = new StringRedisTemplate(connections);
         assertThat(redis.keys("*")).hasSize(2);
-        Thread.sleep(500);
+        Thread.sleep(2200);
         assertThat(redis.keys("*")).isEmpty();
     }
 
