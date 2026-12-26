@@ -99,6 +99,10 @@ Kafka hop, the provider call and the Reporting projection, with the log lines of
 - **Private by default:** error messages, raw URLs and SQL values never leave a service,
   and metrics are served on a port Compose never publishes.
 
+Part of one checkout trace: Booking calls Inventory to check the hold.
+
+![Grafana trace: Inventory's work nested under Booking's HTTP call](docs/images/azure/03c-booking-calls-inventory.png)
+
 Details: [observability](docs/SYSTEM_DESIGN.md#observability).
 
 ## Deployed on Azure
@@ -108,7 +112,7 @@ cloud-init installs Docker; the whole stack then runs there under Compose. Only 
 and only from one IP: the app and Grafana are reached through an SSH tunnel. Deployed,
 smoke-tested end to end, traced in Grafana, then destroyed with `terraform destroy`.
 
-![A checkout trace from the Azure VM: Booking calls Inventory inside one trace](docs/images/azure/03c-booking-calls-inventory.png)
+![Azure portal: the resources Terraform created](docs/images/azure/01-portal-resource-group.png)
 
 Details: [Azure deployment](infra/azure/README.md).
 
